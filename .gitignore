@@ -7,10 +7,16 @@ __pycache__/
 dist/
 build/
 
-# SQLite local files
+# Local ticket hub data (never commit tickets or SQLite databases)
+.the-ticket/
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
 
 # Frontend
 frontend/node_modules/
