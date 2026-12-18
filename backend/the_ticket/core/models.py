@@ -111,6 +111,7 @@ class AgentIdentityInput(BaseModel):
     session_id: str | None = None
     harness: str | None = None
     branch_or_worktree: str | None = None
+    allow_env_fallback: bool = True
 
 
 class ResolvedIdentity(BaseModel):

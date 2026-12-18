@@ -120,8 +120,13 @@ def resolve_identity(
     record_sightings: bool = True,
 ) -> ResolvedIdentity:
     """Resolve an agent's (model, thinking_effort) or explicit tier override into a capability tier."""
-    session_id = identity.session_id or os.environ.get("TICKET_SESSION_ID") or f"sess_{uuid.uuid4().hex[:10]}"
-    harness = identity.harness or (os.environ.get("TICKET_HARNESS") if use_env_fallback else None)
+    effective_env = use_env_fallback and identity.allow_env_fallback
+    session_id = (
+        identity.session_id
+        or (os.environ.get("TICKET_SESSION_ID") if effective_env else None)
+        or f"sess_{uuid.uuid4().hex[:10]}"
+    )
+    harness = identity.harness or (os.environ.get("TICKET_HARNESS") if effective_env else None)
     branch = identity.branch_or_worktree
 
     tier_override = identity.tier_override
@@ -129,7 +134,7 @@ def resolve_identity(
     effort = identity.effort
     identity_source = "agent_declared"
 
-    if use_env_fallback:
+    if effective_env:
         if not tier_override and os.environ.get("TICKET_TIER"):
             tier_override = os.environ["TICKET_TIER"]
             identity_source = "env_tier_override"

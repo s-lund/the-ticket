@@ -240,8 +240,11 @@ def default_db_path() -> Path:
 
 
 def normalize_repo_path(repo_path: str) -> str:
-    """Normalize local filesystem path consistently across Windows slash styles & casing."""
-    expanded = os.path.expanduser(repo_path.strip())
+    """Normalize local filesystem paths or remote repository URLs consistently."""
+    raw = repo_path.strip()
+    if "://" in raw or raw.startswith("git@"):
+        return raw.rstrip("/").lower()
+    expanded = os.path.expanduser(raw)
     # Use abspath (not strict resolve) so non-existent paths in tests still normalize cleanly
     abs_path = os.path.abspath(expanded)
     return os.path.normcase(os.path.normpath(abs_path))

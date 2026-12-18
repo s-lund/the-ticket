@@ -1,5 +1,18 @@
 import { useEffect, useState } from "react";
-import { BookOpen, Check, Copy, Plug, RotateCcw, Save, Terminal } from "lucide-react";
+import {
+  BookOpen,
+  Check,
+  Compass,
+  Copy,
+  ExternalLink,
+  Globe,
+  Link2,
+  Plug,
+  RotateCcw,
+  Save,
+  Terminal,
+  Wrench,
+} from "lucide-react";
 import { api } from "../api";
 import type { HarnessSnippet, Playbook, Project } from "../types";
 
@@ -70,11 +83,45 @@ export function PlaybooksConnectView({ project }: { project: Project | null }) {
     setTimeout(() => setSaveMsg(null), 2600);
   }
 
+  function fallbackCopy(text: string) {
+    const el = document.createElement("textarea");
+    el.value = text;
+    el.setAttribute("readonly", "");
+    el.style.position = "fixed";
+    el.style.opacity = "0";
+    document.body.appendChild(el);
+    el.select();
+    try {
+      document.execCommand("copy");
+    } finally {
+      document.body.removeChild(el);
+    }
+  }
+
   function copyText(id: string, text: string) {
-    navigator.clipboard?.writeText(text);
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+    } else {
+      fallbackCopy(text);
+    }
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 1800);
   }
+
+  const hubOrigin =
+    typeof window !== "undefined" && window.location.origin
+      ? window.location.origin.replace(/\/$/, "")
+      : "http://127.0.0.1:4242";
+  const seedingGuideUrl = `${hubOrigin}/guides/seeding.md`;
+  const workerGuideUrl = `${hubOrigin}/guides/worker.md`;
+
+  const seedingPrompt = project
+    ? `Read ${seedingGuideUrl} and follow it to seed our plan into project "${project.slug}" on the-ticket.\nDecompose into Subplans/Tickets with T1–T4 tiers, preconditions, and acceptance criteria, verify the board, and stop without writing code.`
+    : `Read ${seedingGuideUrl} and follow it to register the project (if needed) and seed our plan into the-ticket.\nDecompose into Subplans/Tickets with T1–T4 tiers, preconditions, and acceptance criteria, verify the board, and stop without writing code.`;
+
+  const workerPrompt = project
+    ? `Read ${workerGuideUrl} and follow it to check for eligible work in project "${project.slug}" matching your (model, effort) tier.\nClaim and complete one matching Dev, QA, or Alignment item with full proof, or exit cleanly if nothing matches your tier.`
+    : `Read ${workerGuideUrl} and follow it to check for eligible work matching your (model, effort) tier.\nClaim and complete one matching Dev, QA, or Alignment item with full proof, or exit cleanly if nothing matches your tier.`;
 
   const currentHarness = snippets.find((s) => s.id === selectedHarness) || snippets[0];
   const currentPlaybook = playbooks.find((p) => p.stage_key === activeStage);
@@ -114,53 +161,121 @@ export function PlaybooksConnectView({ project }: { project: Project | null }) {
       </div>
 
       {subTab === "connect" && (
-        <div className="space-y-5">
-          <div className="flex items-center gap-2 flex-wrap">
-            {snippets.map((h) => (
-              <button
-                key={h.id}
-                onClick={() => setSelectedHarness(h.id)}
-                className={`rounded-xl px-4 py-2 text-xs font-semibold border transition-all ${
-                  selectedHarness === h.id
-                    ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
-                    : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-indigo-400"
+        <div className="space-y-6">
+          {/* One-Click URL-Only Model Handover Prompts */}
+          <section className="space-y-3">
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div>
+                <div className="flex items-center gap-2">
+                  <Globe className="h-4 w-4 text-indigo-500" />
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    One-Click Model Handover Prompts (URL-Only · Local or Remote)
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Hand any coding model a 2-line prompt with a single hub URL — no local repo clone or filesystem paths needed.
+                </p>
+              </div>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold border ${
+                  project
+                    ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800"
+                    : "bg-slate-100 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-800"
                 }`}
               >
-                {h.name}
-              </button>
-            ))}
-          </div>
+                {project ? `Project pre-filled: ${project.slug}` : "No project selected yet"}
+              </span>
+            </div>
 
-          {currentHarness && (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <CodeSnippetCard
-                title={`1. MCP Server Config — ${currentHarness.mcp_target}`}
-                subtitle={currentHarness.summary}
-                code={currentHarness.mcp_snippet}
-                copied={copiedId === "mcp"}
-                onCopy={() => copyText("mcp", currentHarness.mcp_snippet)}
+              <HandoverPromptCard
+                testId="handover-seeding"
+                title="Seeding / Planning Model"
+                badge="Architect · Stops Before Coding"
+                badgeClassName="bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+                subtitle="Registers the project if needed, creates & claims a Plan, reads live playbooks, submits the full Subplan/Ticket/Precondition DAG, and stops without writing code."
+                icon={<Compass className="h-4 w-4 text-amber-500" />}
+                guideUrl={seedingGuideUrl}
+                prompt={seedingPrompt}
+                copiedPrompt={copiedId === "handover-seeding-prompt"}
+                copiedUrl={copiedId === "handover-seeding-url"}
+                onCopyPrompt={() => copyText("handover-seeding-prompt", seedingPrompt)}
+                onCopyUrl={() => copyText("handover-seeding-url", seedingGuideUrl)}
               />
-              <CodeSnippetCard
-                title={`2. Tiny Bootstrap Pointer — ${currentHarness.instruction_target}`}
-                subtitle="Paste once — all detailed workflow rules & tier rubrics are pulled live from the-ticket."
-                code={currentHarness.instruction_snippet}
-                copied={copiedId === "inst"}
-                onCopy={() => copyText("inst", currentHarness.instruction_snippet)}
-                wrap
+              <HandoverPromptCard
+                testId="handover-worker"
+                title="Worker Model"
+                badge="Dev · QA · Alignment"
+                badgeClassName="bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
+                subtitle="Calls prime with its (model, effort) tier, respects strict tier matching, claims/locks one item before editing, checks off every criterion, submits proof, or exits cleanly."
+                icon={<Wrench className="h-4 w-4 text-emerald-500" />}
+                guideUrl={workerGuideUrl}
+                prompt={workerPrompt}
+                copiedPrompt={copiedId === "handover-worker-prompt"}
+                copiedUrl={copiedId === "handover-worker-url"}
+                onCopyPrompt={() => copyText("handover-worker-prompt", workerPrompt)}
+                onCopyUrl={() => copyText("handover-worker-url", workerGuideUrl)}
               />
-              <div className="lg:col-span-2">
+            </div>
+          </section>
+
+          <div className="border-t border-slate-200 dark:border-slate-800 pt-5 space-y-4">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Local MCP &amp; Harness Integration (Optional)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Configure native MCP tools for local coding harnesses running on the same machine as the hub.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              {snippets.map((h) => (
+                <button
+                  key={h.id}
+                  onClick={() => setSelectedHarness(h.id)}
+                  className={`rounded-xl px-4 py-2 text-xs font-semibold border transition-all ${
+                    selectedHarness === h.id
+                      ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
+                      : "bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-indigo-400"
+                  }`}
+                >
+                  {h.name}
+                </button>
+              ))}
+            </div>
+
+            {currentHarness && (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
                 <CodeSnippetCard
-                  title="3. Universal CLI Fallback (Any Shell-Capable Agent)"
-                  subtitle="Works directly against SQLite even when the Web UI server is stopped."
-                  code={currentHarness.cli_fallback}
-                  copied={copiedId === "cli"}
-                  onCopy={() => copyText("cli", currentHarness.cli_fallback)}
-                  icon={<Terminal className="h-4 w-4 text-emerald-500" />}
+                  title={`1. MCP Server Config — ${currentHarness.mcp_target}`}
+                  subtitle={currentHarness.summary}
+                  code={currentHarness.mcp_snippet}
+                  copied={copiedId === "mcp"}
+                  onCopy={() => copyText("mcp", currentHarness.mcp_snippet)}
+                />
+                <CodeSnippetCard
+                  title={`2. Tiny Bootstrap Pointer — ${currentHarness.instruction_target}`}
+                  subtitle="Paste once — all detailed workflow rules & tier rubrics are pulled live from the-ticket."
+                  code={currentHarness.instruction_snippet}
+                  copied={copiedId === "inst"}
+                  onCopy={() => copyText("inst", currentHarness.instruction_snippet)}
                   wrap
                 />
+                <div className="lg:col-span-2">
+                  <CodeSnippetCard
+                    title="3. Universal CLI Fallback (Any Shell-Capable Agent)"
+                    subtitle="Works directly against SQLite even when the Web UI server is stopped."
+                    code={currentHarness.cli_fallback}
+                    copied={copiedId === "cli"}
+                    onCopy={() => copyText("cli", currentHarness.cli_fallback)}
+                    icon={<Terminal className="h-4 w-4 text-emerald-500" />}
+                    wrap
+                  />
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
@@ -260,6 +375,84 @@ export function PlaybooksConnectView({ project }: { project: Project | null }) {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function HandoverPromptCard({
+  testId,
+  title,
+  badge,
+  badgeClassName,
+  subtitle,
+  icon,
+  guideUrl,
+  prompt,
+  copiedPrompt,
+  copiedUrl,
+  onCopyPrompt,
+  onCopyUrl,
+}: {
+  testId: string;
+  title: string;
+  badge: string;
+  badgeClassName: string;
+  subtitle: string;
+  icon: React.ReactNode;
+  guideUrl: string;
+  prompt: string;
+  copiedPrompt: boolean;
+  copiedUrl: boolean;
+  onCopyPrompt: () => void;
+  onCopyUrl: () => void;
+}) {
+  return (
+    <div
+      data-testid={testId}
+      className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col shadow-2xs"
+    >
+      <div className="px-4 py-3.5 border-b border-slate-100 dark:border-slate-800 space-y-2">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+            {icon}
+            <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">{title}</h3>
+            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badgeClassName}`}>
+              {badge}
+            </span>
+          </div>
+          <button
+            onClick={onCopyPrompt}
+            className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors"
+          >
+            {copiedPrompt ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+            {copiedPrompt ? "Copied Prompt" : "Copy Prompt"}
+          </button>
+        </div>
+        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">{subtitle}</p>
+        <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 px-2.5 py-1.5">
+          <a
+            href={guideUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 text-[11px] font-mono text-indigo-600 dark:text-indigo-400 hover:underline truncate"
+            title={guideUrl}
+          >
+            <Link2 className="h-3 w-3 shrink-0" />
+            <span className="truncate">{guideUrl}</span>
+            <ExternalLink className="h-3 w-3 shrink-0 opacity-75" />
+          </a>
+          <button
+            onClick={onCopyUrl}
+            className="shrink-0 inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            {copiedUrl ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
+            {copiedUrl ? "Copied URL" : "Copy URL"}
+          </button>
+        </div>
+      </div>
+      <pre className="p-4 text-[11px] leading-relaxed font-mono bg-slate-950 text-slate-100 flex-1 whitespace-pre-wrap break-words">
+        <code>{prompt}</code>
+      </pre>
     </div>
   );
 }

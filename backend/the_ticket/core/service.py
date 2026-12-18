@@ -1212,6 +1212,11 @@ class TicketHubService:
             ]
             return [self._get_effective_playbook(conn, st, project_id) for st in stages]
 
+    def get_playbook(self, stage_key: str, project_ref: str | None = None) -> dict[str, Any]:
+        with self.db.read() as conn:
+            project_id = self._get_project_row(conn, project_ref)["id"] if project_ref else None
+            return self._get_effective_playbook(conn, stage_key, project_id)
+
     def upsert_playbook(
         self,
         *,

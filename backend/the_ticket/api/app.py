@@ -9,21 +9,60 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import FastAPI, Query, Request
+from fastapi import Body, FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from the_ticket.core.db import Database
+from the_ticket.core.guides import render_seeding_guide, render_worker_guide
 from the_ticket.core.models import (
+    AgentIdentityInput,
+    AlignmentSubmissionInput,
+    CriterionCheckInput,
+    DevSubmissionInput,
     PlanGateOverrides,
+    PlanSubmissionInput,
     ProjectConfig,
+    QaSubmissionInput,
+    SubplanDraftInput,
     TicketDraftInput,
     TicketHubError,
 )
 from the_ticket.core.service import TicketHubService
 from the_ticket.core.setup_gen import build_harness_snippets
+
+
+class AgentIdentityBody(BaseModel):
+    model: str | None = None
+    effort: str | None = None
+    tier_override: str | None = None
+    tier: str | None = None
+    session_id: str | None = None
+    harness: str | None = None
+    branch_or_worktree: str | None = None
+
+    def has_agent_identity(self) -> bool:
+        return any(
+            v is not None and str(v).strip() != ""
+            for v in (self.model, self.effort, self.tier_override, self.tier, self.session_id)
+        )
+
+    def to_identity(self, default_harness: str = "http") -> AgentIdentityInput:
+        return AgentIdentityInput(
+            model=self.model,
+            effort=self.effort,
+            tier_override=self.tier_override or self.tier,
+            session_id=self.session_id,
+            harness=self.harness or default_harness,
+            branch_or_worktree=self.branch_or_worktree,
+            allow_env_fallback=False,
+        )
+
+
+class WorkListBody(AgentIdentityBody):
+    stage: Literal["planning", "dev", "qa", "alignment"] | None = None
 
 
 class ProjectCreateBody(BaseModel):
@@ -45,12 +84,29 @@ class PlanCreateBody(BaseModel):
     title: str
     raw_request: str = ""
     gate_overrides: PlanGateOverrides | None = None
+    require_plan_approval: bool | None = None
+    require_final_approval: bool | None = None
+    align_subplans: bool | None = None
+    actor_type: Literal["human", "agent"] = "human"
+    actor_label: str | None = None
+
+
+class PlanSubmitBody(AgentIdentityBody):
+    title: str | None = None
+    spec_md: str
+    goals: list[str] = Field(default_factory=list)
+    non_goals: list[str] = Field(default_factory=list)
+    acceptance_criteria: list[str] = Field(default_factory=list)
+    subplans: list[SubplanDraftInput] = Field(default_factory=list)
+    tickets: list[TicketDraftInput] = Field(default_factory=list)
 
 
 class TicketCreateBody(BaseModel):
     plan_ref: str
     subplan_ref: str | None = None
     draft: TicketDraftInput
+    actor_type: Literal["human", "agent"] = "human"
+    actor_label: str | None = None
 
 
 class TicketHumanUpdateBody(BaseModel):
@@ -63,12 +119,46 @@ class TicketHumanUpdateBody(BaseModel):
     actor_label: str = "Human"
 
 
+class TicketClaimBody(AgentIdentityBody):
+    stage: Literal["dev", "qa"] = "dev"
+    allow_self_qa: bool = False
+    ttl_minutes: int | None = None
+    manual_lock: bool = False
+
+
+class DevSubmitBody(AgentIdentityBody):
+    summary: str
+    tests_run: list[str] = Field(default_factory=list)
+    test_status: str = "passed"
+    files_changed: list[str] = Field(default_factory=list)
+    notes_for_qa: str = ""
+    checked_criteria: list[str | int | CriterionCheckInput] = Field(default_factory=list)
+
+
+class QaSubmitBody(AgentIdentityBody):
+    outcome: str
+    verification_summary: str
+    checks_run: list[str] = Field(default_factory=list)
+    failure_reason: str | None = None
+    repro_steps: str | None = None
+    evidence_paths: list[str] = Field(default_factory=list)
+    uncheck_criteria: list[str | int] = Field(default_factory=list)
+
+
+class AlignmentSubmitBody(AgentIdentityBody):
+    outcome: str
+    summary: str
+    drift_findings: list[str] = Field(default_factory=list)
+    reopen_ticket_keys: list[str] = Field(default_factory=list)
+    remediation_tickets: list[TicketDraftInput] = Field(default_factory=list)
+
+
 class CriterionCreateBody(BaseModel):
     text: str
     actor_label: str = "Human"
 
 
-class CriterionUpdateBody(BaseModel):
+class CriterionUpdateBody(AgentIdentityBody):
     checked: bool | None = None
     evidence_note: str | None = None
     text: str | None = None
@@ -80,25 +170,26 @@ class PreconditionsUpdateBody(BaseModel):
     actor_label: str = "Human"
 
 
-class StartWorkBody(BaseModel):
+class StartWorkBody(AgentIdentityBody):
     worker_label: str | None = None
     reported_model: str | None = None
     reported_effort: str | None = None
-    branch_or_worktree: str | None = None
-    manual_lock: bool = True
+    manual_lock: bool | None = None
     ttl_minutes: int | None = None
 
 
-class StopWorkBody(BaseModel):
+class StopWorkBody(AgentIdentityBody):
     reason: str = "stopped_from_ui"
     actor_label: str = "Human"
+    force: bool | None = None
 
 
 class CommentCreateBody(BaseModel):
     entity_type: Literal["plan", "subplan", "ticket"]
     entity_ref: str
     body_md: str
-    author_label: str = "Human"
+    author_type: Literal["human", "agent"] = "human"
+    author_label: str | None = None
     flag_blocked_human: bool = False
 
 
@@ -130,9 +221,31 @@ class PlaybookUpsertBody(BaseModel):
     project_ref: str | None = None
 
 
+class LeaseHeartbeatBody(BaseModel):
+    extend_minutes: int | None = None
+
+
 class LeaseReleaseBody(BaseModel):
     reason: str = "human_released"
-    actor_label: str = "Human"
+    actor_type: Literal["human", "agent"] = "human"
+    actor_label: str | None = None
+
+
+def _resolve_hub_base_url(request: Request) -> str:
+    """Derive the externally reachable hub base URL from the incoming HTTP request."""
+    forwarded_host = request.headers.get("x-forwarded-host", "").split(",")[0].strip()
+    forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip()
+    forwarded_prefix = request.headers.get("x-forwarded-prefix", "").split(",")[0].strip().rstrip("/")
+    if forwarded_host:
+        scheme = forwarded_proto or request.url.scheme or "http"
+        return f"{scheme}://{forwarded_host}{forwarded_prefix}".rstrip("/")
+    base = str(request.base_url).rstrip("/")
+    if forwarded_proto and "://" in base:
+        _, rest = base.split("://", 1)
+        base = f"{forwarded_proto}://{rest}"
+    if forwarded_prefix and not base.endswith(forwarded_prefix):
+        base = f"{base}{forwarded_prefix}"
+    return base.rstrip("/")
 
 
 def _frontend_dist_dir() -> Path:
@@ -173,6 +286,41 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def health() -> dict[str, Any]:
         return {"status": "ok", "db_path": str(service.db.path)}
 
+    # Dynamic URL-only Markdown Handover Guides (zero hardcoded local paths)
+    @app.get("/guides/seeding.md", response_class=PlainTextResponse)
+    def get_seeding_guide(
+        request: Request,
+        project: str | None = Query(default=None),
+    ) -> PlainTextResponse:
+        base_url = _resolve_hub_base_url(request)
+        content = render_seeding_guide(
+            base_url,
+            tiers=service.list_tiers(),
+            project_slug=project,
+        )
+        return PlainTextResponse(
+            content=content,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": "inline", "Cache-Control": "no-cache"},
+        )
+
+    @app.get("/guides/worker.md", response_class=PlainTextResponse)
+    def get_worker_guide(
+        request: Request,
+        project: str | None = Query(default=None),
+    ) -> PlainTextResponse:
+        base_url = _resolve_hub_base_url(request)
+        content = render_worker_guide(
+            base_url,
+            tiers=service.list_tiers(),
+            project_slug=project,
+        )
+        return PlainTextResponse(
+            content=content,
+            media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": "inline", "Cache-Control": "no-cache"},
+        )
+
     # Projects
     @app.get("/api/projects")
     def list_projects() -> list[dict[str, Any]]:
@@ -202,10 +350,77 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def delete_project(project_ref: str) -> dict[str, Any]:
         return service.delete_project(project_ref)
 
-    # Board & Live SSE
+    # Board, Agent Onboarding (Prime / Work) & Live SSE
     @app.get("/api/projects/{project_ref}/board")
     def get_board(project_ref: str) -> dict[str, Any]:
         return service.get_board(project_ref)
+
+    @app.post("/api/projects/{project_ref}/prime")
+    def prime_project_post(
+        project_ref: str,
+        body: AgentIdentityBody = Body(default_factory=AgentIdentityBody),
+    ) -> dict[str, Any]:
+        return service.prime(
+            project_ref=project_ref,
+            identity=body.to_identity("http"),
+        )
+
+    @app.get("/api/projects/{project_ref}/prime")
+    def prime_project_get(
+        project_ref: str,
+        model: str | None = Query(default=None),
+        effort: str | None = Query(default=None),
+        tier_override: str | None = Query(default=None),
+        tier: str | None = Query(default=None),
+        session_id: str | None = Query(default=None),
+        harness: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        return service.prime(
+            project_ref=project_ref,
+            identity=AgentIdentityInput(
+                model=model,
+                effort=effort,
+                tier_override=tier_override or tier,
+                session_id=session_id,
+                harness=harness or "http",
+                allow_env_fallback=False,
+            ),
+        )
+
+    @app.post("/api/projects/{project_ref}/work")
+    def list_work_post(
+        project_ref: str,
+        body: WorkListBody = Body(default_factory=WorkListBody),
+    ) -> dict[str, Any]:
+        return service.list_work(
+            project_ref=project_ref,
+            identity=body.to_identity("http"),
+            stage=body.stage,
+        )
+
+    @app.get("/api/projects/{project_ref}/work")
+    def list_work_get(
+        project_ref: str,
+        model: str | None = Query(default=None),
+        effort: str | None = Query(default=None),
+        tier_override: str | None = Query(default=None),
+        tier: str | None = Query(default=None),
+        session_id: str | None = Query(default=None),
+        harness: str | None = Query(default=None),
+        stage: Literal["planning", "dev", "qa", "alignment"] | None = Query(default=None),
+    ) -> dict[str, Any]:
+        return service.list_work(
+            project_ref=project_ref,
+            identity=AgentIdentityInput(
+                model=model,
+                effort=effort,
+                tier_override=tier_override or tier,
+                session_id=session_id,
+                harness=harness or "http",
+                allow_env_fallback=False,
+            ),
+            stage=stage,
+        )
 
     @app.get("/api/projects/{project_ref}/events/stream")
     async def stream_project_events(
@@ -245,18 +460,58 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     # Plans
     @app.post("/api/projects/{project_ref}/plans", status_code=201)
     def create_plan(project_ref: str, body: PlanCreateBody) -> dict[str, Any]:
+        merged_overrides: dict[str, Any] = (
+            body.gate_overrides.model_dump(exclude_none=True) if body.gate_overrides else {}
+        )
+        if body.require_plan_approval is not None:
+            merged_overrides["require_plan_approval"] = body.require_plan_approval
+        if body.require_final_approval is not None:
+            merged_overrides["require_final_approval"] = body.require_final_approval
+        if body.align_subplans is not None:
+            merged_overrides["align_subplans"] = body.align_subplans
+        effective_overrides = PlanGateOverrides(**merged_overrides) if merged_overrides else None
+        actor_label = body.actor_label or ("Agent (HTTP)" if body.actor_type == "agent" else "Human")
         return service.create_plan(
             project_ref=project_ref,
             title=body.title,
             raw_request=body.raw_request,
-            gate_overrides=body.gate_overrides,
-            actor_type="human",
-            actor_label="Human",
+            gate_overrides=effective_overrides,
+            actor_type=body.actor_type,
+            actor_label=actor_label,
         )
 
     @app.get("/api/projects/{project_ref}/plans/{plan_ref}")
     def get_plan_detail(project_ref: str, plan_ref: str) -> dict[str, Any]:
         return service.get_plan_detail(project_ref, plan_ref)
+
+    @app.post("/api/projects/{project_ref}/plans/{plan_ref}/claim-planning")
+    def claim_plan_planning(
+        project_ref: str,
+        plan_ref: str,
+        body: AgentIdentityBody = Body(default_factory=AgentIdentityBody),
+    ) -> dict[str, Any]:
+        return service.claim_planning(
+            plan_ref=plan_ref,
+            project_ref=project_ref,
+            identity=body.to_identity("http"),
+        )
+
+    @app.post("/api/projects/{project_ref}/plans/{plan_ref}/submit")
+    def submit_plan(project_ref: str, plan_ref: str, body: PlanSubmitBody) -> dict[str, Any]:
+        return service.submit_plan(
+            plan_ref=plan_ref,
+            project_ref=project_ref,
+            submission=PlanSubmissionInput(
+                title=body.title,
+                spec_md=body.spec_md,
+                goals=body.goals,
+                non_goals=body.non_goals,
+                acceptance_criteria=body.acceptance_criteria,
+                subplans=body.subplans,
+                tickets=body.tickets,
+            ),
+            identity=body.to_identity("http"),
+        )
 
     @app.post("/api/projects/{project_ref}/plans/{plan_ref}/approve")
     def approve_plan(project_ref: str, plan_ref: str) -> dict[str, Any]:
@@ -269,13 +524,14 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     # Tickets
     @app.post("/api/projects/{project_ref}/tickets", status_code=201)
     def create_ticket(project_ref: str, body: TicketCreateBody) -> dict[str, Any]:
+        actor_label = body.actor_label or ("Agent (HTTP)" if body.actor_type == "agent" else "Human")
         return service.create_ticket(
             project_ref=project_ref,
             plan_ref=body.plan_ref,
             subplan_ref=body.subplan_ref,
             draft=body.draft,
-            actor_type="human",
-            actor_label="Human",
+            actor_type=body.actor_type,
+            actor_label=actor_label,
         )
 
     @app.get("/api/projects/{project_ref}/tickets/{ticket_ref}")
@@ -310,6 +566,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def update_ticket_criterion(
         project_ref: str, ticket_ref: str, criterion_ref: str, body: CriterionUpdateBody
     ) -> dict[str, Any]:
+        ident = body.to_identity("http") if body.has_agent_identity() else None
         return service.check_acceptance_criterion(
             project_ref=project_ref,
             ticket_ref=ticket_ref,
@@ -317,7 +574,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             checked=body.checked,
             evidence_note=body.evidence_note,
             text=body.text,
-            actor_type="human",
+            identity=ident,
+            actor_type="agent" if ident is not None else "human",
             actor_label=body.actor_label,
         )
 
@@ -345,51 +603,155 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             actor_label=body.actor_label,
         )
 
+    @app.post("/api/projects/{project_ref}/tickets/{ticket_ref}/claim")
+    def claim_ticket(project_ref: str, ticket_ref: str, body: TicketClaimBody) -> dict[str, Any]:
+        return service.claim_ticket(
+            ticket_ref=ticket_ref,
+            stage=body.stage,
+            project_ref=project_ref,
+            identity=body.to_identity("http"),
+            allow_self_qa=body.allow_self_qa,
+            ttl_minutes=body.ttl_minutes,
+            manual_lock=body.manual_lock,
+        )
+
     @app.post("/api/projects/{project_ref}/tickets/{ticket_ref}/start-work")
     def start_ticket_work(project_ref: str, ticket_ref: str, body: StartWorkBody) -> dict[str, Any]:
+        use_agent = body.has_agent_identity()
+        ident = body.to_identity("http") if use_agent else None
+        effective_manual = body.manual_lock if body.manual_lock is not None else (not use_agent)
         return service.start_work(
             project_ref=project_ref,
             ticket_ref=ticket_ref,
+            identity=ident,
             worker_label=body.worker_label,
             reported_model=body.reported_model,
             reported_effort=body.reported_effort,
             branch_or_worktree=body.branch_or_worktree,
-            manual_lock=body.manual_lock,
+            manual_lock=effective_manual,
             ttl_minutes=body.ttl_minutes,
-            harness="web-ui",
+            harness=(body.harness or "http") if use_agent else "web-ui",
         )
 
     @app.post("/api/projects/{project_ref}/tickets/{ticket_ref}/stop-work")
-    def stop_ticket_work(project_ref: str, ticket_ref: str, body: StopWorkBody) -> dict[str, Any]:
+    def stop_ticket_work(
+        project_ref: str,
+        ticket_ref: str,
+        body: StopWorkBody = Body(default_factory=StopWorkBody),
+    ) -> dict[str, Any]:
+        use_agent = body.has_agent_identity()
+        ident = body.to_identity("http") if use_agent else None
         return service.stop_work(
             project_ref=project_ref,
             ticket_ref=ticket_ref,
             reason=body.reason,
-            actor_type="human",
+            identity=ident,
+            actor_type="agent" if use_agent else "human",
             actor_label=body.actor_label,
-            force=True,
+            force=body.force if body.force is not None else (not use_agent),
+        )
+
+    @app.post("/api/projects/{project_ref}/tickets/{ticket_ref}/submit-dev")
+    def submit_ticket_dev(project_ref: str, ticket_ref: str, body: DevSubmitBody) -> dict[str, Any]:
+        return service.submit_dev(
+            ticket_ref=ticket_ref,
+            project_ref=project_ref,
+            submission=DevSubmissionInput(
+                summary=body.summary,
+                tests_run=body.tests_run,
+                test_status=body.test_status,
+                files_changed=body.files_changed,
+                notes_for_qa=body.notes_for_qa,
+                checked_criteria=body.checked_criteria,
+            ),
+            identity=body.to_identity("http"),
+        )
+
+    @app.post("/api/projects/{project_ref}/tickets/{ticket_ref}/submit-qa")
+    def submit_ticket_qa(project_ref: str, ticket_ref: str, body: QaSubmitBody) -> dict[str, Any]:
+        return service.submit_qa(
+            ticket_ref=ticket_ref,
+            project_ref=project_ref,
+            submission=QaSubmissionInput(
+                outcome=body.outcome,
+                verification_summary=body.verification_summary,
+                checks_run=body.checks_run,
+                failure_reason=body.failure_reason,
+                repro_steps=body.repro_steps,
+                evidence_paths=body.evidence_paths,
+                uncheck_criteria=body.uncheck_criteria,
+            ),
+            identity=body.to_identity("http"),
+        )
+
+    # Subplan / Plan Alignment
+    @app.post("/api/projects/{project_ref}/alignment/{entity_type}/{entity_ref}/claim")
+    def claim_alignment(
+        project_ref: str,
+        entity_type: Literal["subplan", "plan"],
+        entity_ref: str,
+        body: AgentIdentityBody = Body(default_factory=AgentIdentityBody),
+    ) -> dict[str, Any]:
+        return service.claim_alignment(
+            entity_type=entity_type,
+            entity_ref=entity_ref,
+            project_ref=project_ref,
+            identity=body.to_identity("http"),
+        )
+
+    @app.post("/api/projects/{project_ref}/alignment/{entity_type}/{entity_ref}/submit")
+    def submit_alignment(
+        project_ref: str,
+        entity_type: Literal["subplan", "plan"],
+        entity_ref: str,
+        body: AlignmentSubmitBody,
+    ) -> dict[str, Any]:
+        return service.submit_alignment(
+            entity_type=entity_type,
+            entity_ref=entity_ref,
+            project_ref=project_ref,
+            submission=AlignmentSubmissionInput(
+                outcome=body.outcome,
+                summary=body.summary,
+                drift_findings=body.drift_findings,
+                reopen_ticket_keys=body.reopen_ticket_keys,
+                remediation_tickets=body.remediation_tickets,
+            ),
+            identity=body.to_identity("http"),
         )
 
     # Comments & Leases
     @app.post("/api/projects/{project_ref}/comments", status_code=201)
     def add_comment(project_ref: str, body: CommentCreateBody) -> dict[str, Any]:
+        author_label = body.author_label or ("Agent (HTTP)" if body.author_type == "agent" else "Human")
         return service.add_comment(
             project_ref=project_ref,
             entity_type=body.entity_type,
             entity_ref=body.entity_ref,
             body_md=body.body_md,
-            author_type="human",
-            author_label=body.author_label,
+            author_type=body.author_type,
+            author_label=author_label,
             flag_blocked_human=body.flag_blocked_human,
         )
 
+    @app.post("/api/leases/{lease_id}/heartbeat")
+    def heartbeat_lease(
+        lease_id: str,
+        body: LeaseHeartbeatBody = Body(default_factory=LeaseHeartbeatBody),
+    ) -> dict[str, Any]:
+        return service.heartbeat_lease(lease_id, extend_minutes=body.extend_minutes)
+
     @app.post("/api/leases/{lease_id}/release")
-    def release_lease(lease_id: str, body: LeaseReleaseBody) -> dict[str, Any]:
+    def release_lease(
+        lease_id: str,
+        body: LeaseReleaseBody = Body(default_factory=LeaseReleaseBody),
+    ) -> dict[str, Any]:
+        actor_label = body.actor_label or ("Agent (HTTP)" if body.actor_type == "agent" else "Human")
         return service.release_lease(
             lease_id,
             reason=body.reason,
-            actor_type="human",
-            actor_label=body.actor_label,
+            actor_type=body.actor_type,
+            actor_label=actor_label,
         )
 
     # Capability Tiers & (Model, Effort) Matrix
@@ -444,6 +806,10 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def list_playbooks(project_ref: str | None = None) -> list[dict[str, Any]]:
         return service.list_playbooks(project_ref=project_ref)
 
+    @app.get("/api/playbooks/{stage_key}")
+    def get_playbook(stage_key: str, project_ref: str | None = None) -> dict[str, Any]:
+        return service.get_playbook(stage_key, project_ref=project_ref)
+
     @app.put("/api/playbooks/{stage_key}")
     def upsert_playbook(stage_key: str, body: PlaybookUpsertBody) -> dict[str, Any]:
         return service.upsert_playbook(
@@ -471,6 +837,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def serve_spa(full_path: str):
         if full_path.startswith("api/"):
             return JSONResponse(status_code=404, content={"error": "not_found", "message": "API route not found"})
+        if full_path.startswith("guides/"):
+            return JSONResponse(
+                status_code=404,
+                content={"error": "not_found", "message": "Guide not found. Available: /guides/seeding.md, /guides/worker.md"},
+            )
         index_file = dist_dir / "index.html"
         if index_file.is_file():
             requested = dist_dir / full_path
