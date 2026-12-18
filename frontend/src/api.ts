@@ -208,8 +208,14 @@ export const api = {
     tier_code: string;
     priority?: number;
     notes?: string;
+    category?: "proprietary" | "open_source" | "custom";
   }) => req<ModelMapping>("/api/matrix", { method: "PUT", body: JSON.stringify(body) }),
   deleteMatrix: (id: string) => req(`/api/matrix/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  resetMatrix: (replaceAll = true) =>
+    req<ModelMapping[]>("/api/matrix/reset", {
+      method: "POST",
+      body: JSON.stringify({ replace_all: replaceAll }),
+    }),
 
   listSightings: () => req<UnmappedSighting[]>("/api/sightings"),
   resolveSighting: (id: string, body: { tier_code: string; display_name?: string; model_pattern?: string }) =>

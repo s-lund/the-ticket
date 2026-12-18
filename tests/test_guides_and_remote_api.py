@@ -159,7 +159,7 @@ def test_remote_seeding_and_worker_full_http_lifecycle(
     # Lower tier cannot claim planning (403)
     low_claim = client.post(
         f"/api/projects/{slug}/plans/{plan_key}/claim-planning",
-        json={"model": "claude-sonnet-4-6", "effort": "medium", "session_id": "low-1"},
+        json={"model": "claude-sonnet-5-5", "effort": "medium", "session_id": "low-1"},
     )
     assert low_claim.status_code == 403
 
@@ -245,7 +245,7 @@ def test_remote_seeding_and_worker_full_http_lifecycle(
     # 3. T1 worker checks prime/work via GET -> nothing matches T1 -> exits cleanly
     t1_prime = client.get(
         f"/api/projects/{slug}/prime",
-        params={"model": "gemini-3-flash", "effort": "low", "session_id": "t1-idle"},
+        params={"model": "gemini-3.8-flash", "effort": "low", "session_id": "t1-idle"},
     )
     assert t1_prime.status_code == 200
     assert t1_prime.json()["ok"] is True
@@ -254,7 +254,7 @@ def test_remote_seeding_and_worker_full_http_lifecycle(
     assert "T2 Standard (Dev)" in t1_prime.json()["other_tiers_waiting"]
 
     # 4. T2 worker lists dev work, tries start-work + stop-work, then claims TKT-1
-    t2_dev = {"model": "claude-sonnet-4-6", "effort": "medium", "session_id": "dev-t2-1"}
+    t2_dev = {"model": "claude-sonnet-5-5", "effort": "medium", "session_id": "dev-t2-1"}
     t2_work = client.post(f"/api/projects/{slug}/work", json={**t2_dev, "stage": "dev"})
     assert t2_work.status_code == 200
     assert [t["key"] for t in t2_work.json()["queues"]["dev"]] == [t1_key]
@@ -277,7 +277,7 @@ def test_remote_seeding_and_worker_full_http_lifecycle(
 
     bad_stop = client.post(
         f"/api/projects/{slug}/tickets/{t1_key}/stop-work",
-        json={"model": "claude-sonnet-4-6", "effort": "medium", "session_id": "other-dev", "reason": "hijack"},
+        json={"model": "claude-sonnet-5-5", "effort": "medium", "session_id": "other-dev", "reason": "hijack"},
     )
     assert bad_stop.status_code == 409
 
@@ -306,7 +306,7 @@ def test_remote_seeding_and_worker_full_http_lifecycle(
     # Check criterion 1 via PATCH with agent identity, criterion 2 via submit-dev checked_criteria
     other_check = client.patch(
         f"/api/projects/{slug}/tickets/{t1_key}/criteria/1",
-        json={"checked": True, "model": "claude-sonnet-4-6", "effort": "medium", "session_id": "other-dev"},
+        json={"checked": True, "model": "claude-sonnet-5-5", "effort": "medium", "session_id": "other-dev"},
     )
     assert other_check.status_code == 409
 
@@ -366,7 +366,7 @@ def test_remote_seeding_and_worker_full_http_lifecycle(
     assert qa_pass.json()["ticket"]["status"] == "qa_passed"
 
     # 6. T4 worker aligns SUB-1 -> unlocks SUB-2 & TKT-2!
-    align_t4 = {"model": "claude-opus-4-6", "effort": "high", "session_id": "align-1"}
+    align_t4 = {"model": "claude-opus-5-5", "effort": "high", "session_id": "align-1"}
     sub1_claim = client.post(
         f"/api/projects/{slug}/alignment/subplan/SUB-1/claim",
         json=align_t4,
@@ -382,7 +382,7 @@ def test_remote_seeding_and_worker_full_http_lifecycle(
     assert sub1_done.json()["outcome"] == "aligned"
 
     # 7. T3 worker claims TKT-2, tests agent comment + lease release, then completes Dev & QA
-    t3_dev = {"model": "claude-sonnet-4-6", "effort": "high", "session_id": "dev-t3-1"}
+    t3_dev = {"model": "claude-sonnet-5-5", "effort": "high", "session_id": "dev-t3-1"}
     t2_claim = client.post(
         f"/api/projects/{slug}/tickets/{t2_key}/claim",
         json={**t3_dev, "stage": "dev"},

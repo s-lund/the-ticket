@@ -773,13 +773,20 @@ def matrix_list(
         return
     table = Table(title="(Model, Thinking Effort) Capability Matrix")
     table.add_column("Display Name", style="bold")
+    table.add_column("Category")
     table.add_column("Pattern", style="cyan")
     table.add_column("Effort")
     table.add_column("Tier", style="bold")
     table.add_column("Notes", style="dim")
     for m in mappings:
+        cat_label = {
+            "proprietary": "Proprietary",
+            "open_source": "Open Weights",
+            "custom": "Custom",
+        }.get(m.get("category", "custom"), m.get("category", "custom"))
         table.add_row(
             m["display_name"],
+            cat_label,
             m["model_pattern"],
             m["effort_level"],
             f"{m['tier_code']} {m['tier_name']}",
@@ -794,6 +801,7 @@ def matrix_set(
     effort: str = typer.Option(..., "--effort"),
     tier: str = typer.Option(..., "--tier"),
     display_name: str = typer.Option("", "--name"),
+    category: str | None = typer.Option(None, "--category", help="proprietary | open_source | custom"),
     notes: str = typer.Option("", "--notes"),
     db: str | None = typer.Option(None, "--db", hidden=True),
     as_json: bool = typer.Option(False, "--json"),
@@ -804,9 +812,30 @@ def matrix_set(
             display_name=display_name or pattern,
             effort_level=effort,
             tier_code=tier,
+            category=category,
             notes=notes,
         )
         _emit(res, as_json=as_json)
+    except TicketHubError as exc:
+        _handle_error(exc, as_json=as_json)
+
+
+@matrix_app.command("reset")
+def matrix_reset(
+    keep_custom: bool = typer.Option(
+        False,
+        "--keep-custom",
+        help="Merge built-in defaults while preserving custom patterns.",
+    ),
+    db: str | None = typer.Option(None, "--db", hidden=True),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    try:
+        mappings = _svc(db).reset_model_mappings(replace_all=not keep_custom)
+        if as_json:
+            _emit(mappings, as_json=True)
+            return
+        console.print(f"[green]Refreshed capability matrix ({len(mappings)} mappings).[/green]")
     except TicketHubError as exc:
         _handle_error(exc, as_json=as_json)
 

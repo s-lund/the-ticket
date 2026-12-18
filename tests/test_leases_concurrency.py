@@ -43,7 +43,7 @@ def test_atomic_claim_prevents_double_claim_under_concurrency(db_path: Path, sam
                 ticket_ref=t_key,
                 stage="dev",
                 project_ref=proj["slug"],
-                identity=AgentIdentityInput(model="claude-sonnet-4-6", effort="medium", session_id=f"w-{idx}"),
+                identity=AgentIdentityInput(model="claude-sonnet-5-5", effort="medium", session_id=f"w-{idx}"),
             )
             return "claimed"
         except ConflictError:
@@ -76,7 +76,7 @@ def test_expired_lease_automatically_returns_ticket_to_queue(
         ticket_ref=t_key,
         stage="dev",
         project_ref=project["slug"],
-        identity=AgentIdentityInput(model="claude-sonnet-4-6", effort="medium", session_id="crashed-agent"),
+        identity=AgentIdentityInput(model="claude-sonnet-5-5", effort="medium", session_id="crashed-agent"),
     )
     lease_id = claimed["lease"]["id"]
 
@@ -86,7 +86,7 @@ def test_expired_lease_automatically_returns_ticket_to_queue(
         conn.execute("UPDATE leases SET expires_at = ? WHERE id = ?", (past, lease_id))
 
     # A fresh agent can now prime and claim the recovered ticket immediately
-    fresh = AgentIdentityInput(model="gpt-5.3-codex", effort="medium", session_id="fresh-agent")
+    fresh = AgentIdentityInput(model="gpt-6.3-sol", effort="medium", session_id="fresh-agent")
     primed = service.prime(project_ref=project["slug"], identity=fresh)
     assert len(primed["queues"]["dev"]) == 1
     assert primed["queues"]["dev"][0]["key"] == t_key
@@ -124,7 +124,7 @@ def test_manual_work_lock_prevents_parallel_model_pickup_and_does_not_auto_expir
         conn.execute("UPDATE leases SET expires_at = ? WHERE id = ?", (past, started["lease"]["id"]))
 
     # Another model priming sees it under in_progress, NOT in queues["dev"]
-    other_model = AgentIdentityInput(model="claude-sonnet-4-6", effort="medium", session_id="parallel-model-2")
+    other_model = AgentIdentityInput(model="claude-sonnet-5-5", effort="medium", session_id="parallel-model-2")
     primed = service.prime(project_ref=project["slug"], identity=other_model)
     assert primed["queues"]["dev"] == []
     assert len(primed["in_progress"]) == 1

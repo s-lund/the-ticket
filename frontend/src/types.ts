@@ -235,6 +235,8 @@ export interface TicketDetail {
   comments: CommentRecord[];
 }
 
+export type ModelCategory = "proprietary" | "open_source" | "custom";
+
 export interface ModelMapping {
   id: string;
   model_pattern: string;
@@ -245,6 +247,7 @@ export interface ModelMapping {
   tier_name: string;
   tier_color: string;
   tier_rank: number;
+  category: ModelCategory;
   notes: string;
   priority: number;
   updated_at: string;

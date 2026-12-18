@@ -207,6 +207,11 @@ class MappingUpsertBody(BaseModel):
     tier_code: str
     priority: int = 100
     notes: str = ""
+    category: Literal["proprietary", "open_source", "custom"] | None = None
+
+
+class MatrixResetBody(BaseModel):
+    replace_all: bool = True
 
 
 class SightingResolveBody(BaseModel):
@@ -422,40 +427,80 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             stage=stage,
         )
 
-    @app.get("/api/projects/{project_ref}/events/stream")
-    async def stream_project_events(
+    def _resolve_initial_sse_seq(
         request: Request,
-        project_ref: str,
-        since_seq: int = Query(default=0),
+        project_ref: str | None,
+        since_seq: int | None,
+    ) -> int:
+        latest = service.get_latest_event_seq(project_ref)
+        last_event_id = request.headers.get("last-event-id")
+        if last_event_id is not None:
+            try:
+                parsed = int(last_event_id.strip())
+                if parsed >= 0:
+                    return parsed
+            except ValueError:
+                pass
+        if since_seq is not None and since_seq >= 0:
+            return since_seq
+        return latest
+
+    def _build_sse_response(
+        request: Request,
+        project_ref: str | None,
+        since_seq: int | None,
     ) -> StreamingResponse:
-        # Validate project exists before opening stream
-        initial_seq = since_seq or service.get_latest_event_seq(project_ref)
+        initial_seq = _resolve_initial_sse_seq(request, project_ref, since_seq)
 
         async def event_generator():
             last_seq = initial_seq
             heartbeat_ticks = 0
-            yield f"event: ready\ndata: {json.dumps({'seq': last_seq})}\n\n"
+            lease_check_ticks = 0
+            yield f"retry: 2000\nid: {last_seq}\nevent: ready\ndata: {json.dumps({'seq': last_seq})}\n\n"
             while True:
                 if await request.is_disconnected():
                     break
-                new_events = service.list_events_since(last_seq, project_ref=project_ref)
+                if lease_check_ticks == 0:
+                    await asyncio.to_thread(service.expire_stale_leases_if_due, project_ref)
+                lease_check_ticks = (lease_check_ticks + 1) % 12  # ~4.8s
+
+                new_events = await asyncio.to_thread(service.list_events_since, last_seq, project_ref)
                 if new_events:
                     last_seq = new_events[-1]["seq"]
                     payload = json.dumps({"seq": last_seq, "events": new_events}, ensure_ascii=False)
-                    yield f"event: board_update\ndata: {payload}\n\n"
+                    yield f"id: {last_seq}\nevent: board_update\ndata: {payload}\n\n"
                     heartbeat_ticks = 0
                 else:
                     heartbeat_ticks += 1
-                    if heartbeat_ticks >= 30:  # ~15s keepalive
+                    if heartbeat_ticks >= 38:  # ~15s keepalive
                         yield ": keepalive\n\n"
                         heartbeat_ticks = 0
-                await asyncio.sleep(0.5)
+                await asyncio.sleep(0.4)
 
         return StreamingResponse(
             event_generator(),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
         )
+
+    @app.get("/api/events/stream")
+    async def stream_global_events(
+        request: Request,
+        since_seq: int | None = Query(default=None),
+    ) -> StreamingResponse:
+        return _build_sse_response(request, None, since_seq)
+
+    @app.get("/api/projects/{project_ref}/events/stream")
+    async def stream_project_events(
+        request: Request,
+        project_ref: str,
+        since_seq: int | None = Query(default=None),
+    ) -> StreamingResponse:
+        return _build_sse_response(request, project_ref, since_seq)
 
     # Plans
     @app.post("/api/projects/{project_ref}/plans", status_code=201)
@@ -782,7 +827,13 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             tier_code=body.tier_code,
             priority=body.priority,
             notes=body.notes,
+            category=body.category,
         )
+
+    @app.post("/api/matrix/reset")
+    def reset_matrix(body: MatrixResetBody | None = None) -> list[dict[str, Any]]:
+        replace_all = body.replace_all if body is not None else True
+        return service.reset_model_mappings(replace_all=replace_all)
 
     @app.delete("/api/matrix/{mapping_id}")
     def delete_matrix(mapping_id: str) -> dict[str, Any]:

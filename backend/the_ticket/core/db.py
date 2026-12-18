@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS model_mappings (
     display_name TEXT NOT NULL,
     effort_level TEXT NOT NULL,
     tier_id TEXT NOT NULL REFERENCES capability_tiers(id) ON DELETE RESTRICT,
+    category TEXT NOT NULL DEFAULT 'custom',
     notes TEXT NOT NULL DEFAULT '',
     priority INTEGER NOT NULL DEFAULT 100,
     updated_at TEXT NOT NULL,
@@ -277,6 +278,7 @@ class Database:
         try:
             conn.executescript(SCHEMA_SQL)
             self._migrate_leases(conn)
+            self._migrate_model_mappings(conn)
             self._migrate_acceptance_criteria(conn)
         finally:
             conn.close()
@@ -288,6 +290,12 @@ class Database:
             conn.execute("ALTER TABLE leases ADD COLUMN worker_label TEXT NOT NULL DEFAULT ''")
         if "manual_lock" not in cols:
             conn.execute("ALTER TABLE leases ADD COLUMN manual_lock INTEGER NOT NULL DEFAULT 0")
+
+    def _migrate_model_mappings(self, conn: sqlite3.Connection) -> None:
+        """Add category column to model_mappings for existing DBs."""
+        cols = {row["name"] for row in conn.execute("PRAGMA table_info(model_mappings)").fetchall()}
+        if "category" not in cols:
+            conn.execute("ALTER TABLE model_mappings ADD COLUMN category TEXT NOT NULL DEFAULT 'custom'")
 
     def _migrate_acceptance_criteria(self, conn: sqlite3.Connection) -> None:
         """Backfill structured acceptance criteria rows for any legacy tickets."""

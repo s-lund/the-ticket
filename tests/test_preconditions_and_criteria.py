@@ -29,11 +29,11 @@ def _planner(session: str = "planner-1") -> AgentIdentityInput:
 
 
 def _dev_t2(session: str = "dev-t2-1") -> AgentIdentityInput:
-    return AgentIdentityInput(model="claude-sonnet-4-6", effort="medium", session_id=session)
+    return AgentIdentityInput(model="claude-sonnet-5-5", effort="medium", session_id=session)
 
 
 def _qa_t2(session: str = "qa-t2-1") -> AgentIdentityInput:
-    return AgentIdentityInput(model="gpt-5.3-codex", effort="medium", session_id=session)
+    return AgentIdentityInput(model="gpt-6.3-sol", effort="medium", session_id=session)
 
 
 def test_preconditions_block_dev_until_finished_and_unlock_across_plans(

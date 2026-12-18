@@ -27,15 +27,15 @@ def _planner(session: str = "planner-1") -> AgentIdentityInput:
 
 
 def _dev_t2(session: str = "dev-t2-1") -> AgentIdentityInput:
-    return AgentIdentityInput(model="claude-sonnet-4-6", effort="medium", session_id=session, harness="claude-code")
+    return AgentIdentityInput(model="claude-sonnet-5-5", effort="medium", session_id=session, harness="claude-code")
 
 
 def _qa_t2(session: str = "qa-t2-1") -> AgentIdentityInput:
-    return AgentIdentityInput(model="gpt-5.3-codex", effort="medium", session_id=session, harness="codex")
+    return AgentIdentityInput(model="gpt-6.3-sol", effort="medium", session_id=session, harness="codex")
 
 
 def _dev_t3(session: str = "dev-t3-1") -> AgentIdentityInput:
-    return AgentIdentityInput(model="claude-sonnet-4-6", effort="high", session_id=session, harness="opencode")
+    return AgentIdentityInput(model="claude-sonnet-5-5", effort="high", session_id=session, harness="opencode")
 
 
 def _qa_t3(session: str = "qa-t3-1") -> AgentIdentityInput:
@@ -295,8 +295,8 @@ def test_full_autonomous_multi_subplan_workflow_with_rework_escalation_and_drift
     assert fix_tkt["tier"]["code"] == "T1"
 
     # 11. T1 agent completes remediation ticket -> SUB-2 aligns -> Final PLN-1 alignment -> DONE!
-    dev_t1 = AgentIdentityInput(model="gemini-3-flash", effort="low", session_id="dev-t1")
-    qa_t1 = AgentIdentityInput(model="claude-haiku-4", effort="low", session_id="qa-t1")
+    dev_t1 = AgentIdentityInput(model="gemini-3.8-flash", effort="low", session_id="dev-t1")
+    qa_t1 = AgentIdentityInput(model="claude-haiku-5-5", effort="low", session_id="qa-t1")
     service.claim_ticket(ticket_ref=fix_tkt["key"], stage="dev", repo_path=str(sample_repo), identity=dev_t1)
     service.submit_dev(
         ticket_ref=fix_tkt["key"],
@@ -435,7 +435,7 @@ def test_top_tier_repeated_qa_failure_blocks_for_human_and_cycle_detection_rejec
 
     for i in (1, 2):
         dev_id = AgentIdentityInput(model="gemini-4-neon", effort="xhigh", session_id=f"t4-dev-{i}")
-        qa_id = AgentIdentityInput(model="claude-opus-4-6", effort="max", session_id=f"t4-qa-{i}")
+        qa_id = AgentIdentityInput(model="claude-opus-5-5", effort="max", session_id=f"t4-qa-{i}")
         service.claim_ticket(ticket_ref=t_key, stage="dev", project_ref=project["slug"], identity=dev_id)
         service.submit_dev(
             ticket_ref=t_key,

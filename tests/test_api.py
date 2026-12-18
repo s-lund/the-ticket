@@ -45,19 +45,33 @@ def test_api_projects_plans_matrix_and_playbooks(tmp_path: Path) -> None:
     assert len(board.json()["plans"]) == 1
     assert len(board.json()["tiers"]) == 4
 
-    # Update matrix cell
+    # Update matrix cell with category
     mat_res = client.put(
         "/api/matrix",
         json={
-            "model_pattern": "qwen-3-coder*",
-            "display_name": "Qwen 3 Coder",
+            "model_pattern": "custom-coder*",
+            "display_name": "Custom Coder",
             "effort_level": "xhigh",
             "tier_code": "T3",
+            "category": "open_source",
             "notes": "Local strong coder",
         },
     )
     assert mat_res.status_code == 200
     assert mat_res.json()["tier_code"] == "T3"
+    assert mat_res.json()["category"] == "open_source"
+
+    # Matrix reset endpoint (merge keeps custom; replace_all resets cleanly)
+    sync_res = client.post("/api/matrix/reset", json={"replace_all": False})
+    assert sync_res.status_code == 200
+    assert any(m["model_pattern"] == "custom-coder*" for m in sync_res.json())
+    assert any(m["model_pattern"] == "deepseek-v*" and m["category"] == "open_source" for m in sync_res.json())
+
+    reset_res = client.post("/api/matrix/reset", json={"replace_all": True})
+    assert reset_res.status_code == 200
+    assert not any(m["model_pattern"] == "custom-coder*" for m in reset_res.json())
+    assert any(m["model_pattern"] == "gpt-*-astra*" and m["category"] == "proprietary" for m in reset_res.json())
+    assert any(m["model_pattern"] == "gpt-*-terra*" and m["category"] == "proprietary" for m in reset_res.json())
 
     # Playbooks & harness setup
     pbs = client.get("/api/playbooks")

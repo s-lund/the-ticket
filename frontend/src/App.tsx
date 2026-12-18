@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   BookOpen,
   ChevronDown,
   Cpu,
   FolderGit2,
+  GitBranch,
   Kanban,
   Layers,
   Moon,
@@ -16,11 +17,66 @@ import { CardDrawer } from "./components/CardDrawer";
 import { NewPlanModal, NewProjectModal, NewTicketModal } from "./components/Modals";
 import type { BoardData, Plan, Project } from "./types";
 import { BoardView } from "./views/BoardView";
+import { DependencyGraphView } from "./views/DependencyGraphView";
 import { MatrixView } from "./views/MatrixView";
 import { PlansView } from "./views/PlansView";
 import { PlaybooksConnectView } from "./views/PlaybooksConnectView";
 
-type TabId = "board" | "plans" | "matrix" | "playbooks";
+type TabId = "board" | "graph" | "plans" | "matrix" | "playbooks";
+
+interface SseEventItem {
+  seq?: number;
+  entity_type?: string;
+  entity_id?: string;
+  event_type?: string;
+  actor_label?: string;
+  payload?: Record<string, unknown>;
+}
+
+function formatLiveEventSummary(ev: SseEventItem, currentBoard: BoardData | null): string {
+  const labels: Record<string, string> = {
+    ticket_created: "Ticket created",
+    ticket_claimed: "Claimed",
+    ticket_work_started: "Work started",
+    ticket_work_stopped: "Work stopped",
+    dev_submitted: "Dev submitted",
+    qa_passed: "QA passed",
+    qa_failed: "QA failed",
+    ticket_updated: "Updated",
+    ticket_preconditions_updated: "Dependencies updated",
+    acceptance_criterion_checked: "Criterion checked",
+    acceptance_criterion_unchecked: "Criterion unchecked",
+    acceptance_criterion_added: "Criterion added",
+    acceptance_criterion_deleted: "Criterion removed",
+    ticket_blocked_human: "Needs Human",
+    ticket_auto_escalated: "Tier escalated",
+    lease_expired: "Lease expired",
+    lease_released: "Lease released",
+    comment_added: "Comment added",
+    plan_created: "Plan created",
+    plan_submitted: "Plan submitted",
+    plan_approved: "Plan approved",
+    alignment_passed: "Alignment passed",
+    alignment_drift: "Alignment drift",
+    project_created: "Project created",
+    project_updated: "Project updated",
+  };
+
+  let targetKey = "";
+  if (ev.entity_id && currentBoard) {
+    if (ev.entity_type === "ticket") {
+      targetKey = currentBoard.tickets.find((t) => t.id === ev.entity_id)?.key || "";
+    } else if (ev.entity_type === "plan") {
+      targetKey = currentBoard.plans.find((p) => p.id === ev.entity_id)?.key || "";
+    }
+  }
+  if (!targetKey && ev.payload && typeof ev.payload.ticket_key === "string") {
+    targetKey = ev.payload.ticket_key;
+  }
+
+  const action = (ev.event_type && labels[ev.event_type]) || ev.event_type?.replace(/_/g, " ") || "Updated";
+  return targetKey ? `${targetKey} · ${action}` : action;
+}
 
 export default function App() {
   const [dark, setDark] = useState(() => localStorage.getItem("the-ticket-theme") === "dark");
@@ -31,13 +87,26 @@ export default function App() {
   );
   const [board, setBoard] = useState<BoardData | null>(null);
   const [loading, setLoading] = useState(true);
-  const [liveConnected, setLiveConnected] = useState(false);
+  const [liveStatus, setLiveStatus] = useState<"connected" | "reconnecting" | "idle">("idle");
+  const [liveVersion, setLiveVersion] = useState(0);
+  const [recentlyUpdatedIds, setRecentlyUpdatedIds] = useState<Record<string, number>>({});
+  const [liveActivity, setLiveActivity] = useState<{ text: string; at: number } | null>(null);
 
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [showNewProject, setShowNewProject] = useState(false);
   const [showNewPlan, setShowNewPlan] = useState(false);
   const [ticketModalPlan, setTicketModalPlan] = useState<Plan | null>(null);
   const [selectedTicketKey, setSelectedTicketKey] = useState<string | null>(null);
+  const [focusGraphTicketKey, setFocusGraphTicketKey] = useState<string | null>(null);
+
+  const boardRef = useRef<BoardData | null>(null);
+  const latestSeqRef = useRef<number>(0);
+  const boardReqIdRef = useRef<number>(0);
+  const refreshTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    boardRef.current = board;
+  }, [board]);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
@@ -45,26 +114,72 @@ export default function App() {
   }, [dark]);
 
   const loadProjects = useCallback(async () => {
-    const list = await api.listProjects();
-    setProjects(list);
-    setSelectedSlug((prev) => {
-      if (prev && list.some((p) => p.slug === prev)) return prev;
-      return list[0]?.slug ?? null;
-    });
-    setLoading(false);
+    try {
+      const list = await api.listProjects();
+      setProjects(list);
+      setSelectedSlug((prev) => {
+        if (prev && list.some((p) => p.slug === prev)) return prev;
+        return list[0]?.slug ?? null;
+      });
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   const loadBoard = useCallback(async (slug: string | null) => {
     if (!slug) {
       setBoard(null);
+      latestSeqRef.current = 0;
       return;
     }
+    const reqId = ++boardReqIdRef.current;
     try {
       const data = await api.getBoard(slug);
+      if (reqId !== boardReqIdRef.current) return;
+      latestSeqRef.current = data.latest_event_seq ?? 0;
       setBoard(data);
     } catch {
+      if (reqId !== boardReqIdRef.current) return;
       setBoard(null);
     }
+  }, []);
+
+  const scheduleLiveRefresh = useCallback(
+    (slug: string | null) => {
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+      }
+      refreshTimerRef.current = window.setTimeout(() => {
+        refreshTimerRef.current = null;
+        loadProjects();
+        if (slug) {
+          loadBoard(slug);
+        }
+      }, 90);
+    },
+    [loadBoard, loadProjects]
+  );
+
+  const markEntitiesUpdated = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    const now = Date.now();
+    setRecentlyUpdatedIds((prev) => {
+      const next = { ...prev };
+      for (const id of ids) {
+        next[id] = now;
+      }
+      return next;
+    });
+    window.setTimeout(() => {
+      setRecentlyUpdatedIds((prev) => {
+        const cutoff = Date.now() - 2500;
+        const next: Record<string, number> = {};
+        for (const [id, ts] of Object.entries(prev)) {
+          if (ts > cutoff) next[id] = ts;
+        }
+        return next;
+      });
+    }, 2700);
   }, []);
 
   useEffect(() => {
@@ -77,27 +192,105 @@ export default function App() {
       loadBoard(selectedSlug);
     } else {
       setBoard(null);
+      latestSeqRef.current = 0;
     }
   }, [selectedSlug, loadBoard]);
 
-  // Live SSE subscription so CLI & MCP agent mutations update the board automatically
+  // Live SSE subscription (project-scoped or global when no project is selected yet)
   useEffect(() => {
-    if (!selectedSlug) {
-      setLiveConnected(false);
-      return;
-    }
-    const source = new EventSource(`/api/projects/${encodeURIComponent(selectedSlug)}/events/stream`);
-    source.addEventListener("ready", () => setLiveConnected(true));
-    source.addEventListener("board_update", () => {
-      loadBoard(selectedSlug);
-      loadProjects();
+    const url = selectedSlug
+      ? `/api/projects/${encodeURIComponent(selectedSlug)}/events/stream`
+      : "/api/events/stream";
+    const source = new EventSource(url);
+
+    source.addEventListener("ready", (evt) => {
+      setLiveStatus("connected");
+      try {
+        const data = JSON.parse((evt as MessageEvent).data) as { seq?: number };
+        if (typeof data.seq === "number" && data.seq !== latestSeqRef.current) {
+          setLiveVersion((v) => v + 1);
+          scheduleLiveRefresh(selectedSlug);
+        }
+      } catch {
+        // ignore malformed ready payload
+      }
     });
-    source.onerror = () => setLiveConnected(false);
+
+    source.addEventListener("board_update", (evt) => {
+      setLiveStatus("connected");
+      setLiveVersion((v) => v + 1);
+      try {
+        const data = JSON.parse((evt as MessageEvent).data) as {
+          seq?: number;
+          events?: SseEventItem[];
+        };
+        if (typeof data.seq === "number") {
+          latestSeqRef.current = Math.max(latestSeqRef.current, data.seq);
+        }
+        const evList = Array.isArray(data.events) ? data.events : [];
+        const touchedIds = evList
+          .map((item) => item.entity_id)
+          .filter((id): id is string => Boolean(id));
+        markEntitiesUpdated(touchedIds);
+        if (evList.length > 0) {
+          const latest = evList[evList.length - 1];
+          const text = formatLiveEventSummary(latest, boardRef.current);
+          setLiveActivity({ text, at: Date.now() });
+        }
+      } catch {
+        // ignore malformed update payload
+      }
+      scheduleLiveRefresh(selectedSlug);
+    });
+
+    source.onerror = () => {
+      setLiveStatus("reconnecting");
+    };
+
     return () => {
       source.close();
-      setLiveConnected(false);
+      if (refreshTimerRef.current !== null) {
+        window.clearTimeout(refreshTimerRef.current);
+        refreshTimerRef.current = null;
+      }
+      setLiveStatus("idle");
     };
-  }, [selectedSlug, loadBoard, loadProjects]);
+  }, [selectedSlug, scheduleLiveRefresh, markEntitiesUpdated]);
+
+  // Fallback polling while SSE is reconnecting
+  useEffect(() => {
+    if (liveStatus !== "reconnecting") return;
+    const interval = window.setInterval(() => {
+      loadProjects();
+      if (selectedSlug) {
+        loadBoard(selectedSlug);
+        setLiveVersion((v) => v + 1);
+      }
+    }, 3000);
+    return () => window.clearInterval(interval);
+  }, [liveStatus, selectedSlug, loadProjects, loadBoard]);
+
+  // Re-sync immediately when browser tab returns to foreground
+  useEffect(() => {
+    function onVisible() {
+      if (document.visibilityState === "visible") {
+        loadProjects();
+        if (selectedSlug) {
+          loadBoard(selectedSlug);
+          setLiveVersion((v) => v + 1);
+        }
+      }
+    }
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [selectedSlug, loadProjects, loadBoard]);
+
+  // Auto-clear transient live activity badge
+  useEffect(() => {
+    if (!liveActivity) return;
+    const timer = window.setTimeout(() => setLiveActivity(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [liveActivity]);
 
   const activeProject = projects.find((p) => p.slug === selectedSlug) ?? null;
 
@@ -121,10 +314,18 @@ export default function App() {
               <div className="flex items-center gap-1 mt-0.5 text-[10px] text-slate-400">
                 <span
                   className={`h-1.5 w-1.5 rounded-full ${
-                    liveConnected ? "bg-emerald-500 animate-pulse" : "bg-slate-300 dark:bg-slate-700"
+                    liveStatus === "connected"
+                      ? "bg-emerald-500 animate-pulse"
+                      : liveStatus === "reconnecting"
+                      ? "bg-amber-500 animate-pulse"
+                      : "bg-slate-300 dark:bg-slate-700"
                   }`}
                 />
-                {liveConnected ? "Live Sync" : "Local Hub"}
+                {liveStatus === "connected"
+                  ? "Live Sync"
+                  : liveStatus === "reconnecting"
+                  ? "Reconnecting…"
+                  : "Local Hub"}
               </div>
             </div>
           </div>
@@ -190,11 +391,12 @@ export default function App() {
           </div>
         </div>
 
-        {/* Center: 4 Clean View Tabs */}
+        {/* Center: View Tabs */}
         <nav className="flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1">
           {(
             [
               { id: "board", label: "Board", icon: Kanban },
+              { id: "graph", label: "Dependencies", icon: GitBranch },
               { id: "plans", label: "Plans", icon: Layers },
               {
                 id: "matrix",
@@ -227,6 +429,15 @@ export default function App() {
 
         {/* Right: Actions */}
         <div className="flex items-center gap-2 shrink-0">
+          {liveActivity && (
+            <div
+              data-testid="live-activity-pill"
+              className="hidden lg:inline-flex items-center gap-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 max-w-[230px]"
+            >
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+              <span className="truncate">{liveActivity.text}</span>
+            </div>
+          )}
           {activeProject && (
             <button
               onClick={() => setShowNewPlan(true)}
@@ -247,7 +458,7 @@ export default function App() {
       </header>
 
       {/* Main Content Area */}
-      <main className={`flex-1 min-h-0 ${tab === "board" ? "overflow-hidden" : "overflow-y-auto"}`}>
+      <main className={`flex-1 min-h-0 ${tab === "board" || tab === "graph" ? "overflow-hidden" : "overflow-y-auto"}`}>
         {loading ? (
           <div className="h-full flex items-center justify-center text-sm text-slate-400">
             Loading the-ticket hub...
@@ -286,6 +497,16 @@ export default function App() {
             onNewPlan={() => setShowNewPlan(true)}
             onAddTicketForPlan={(plan) => setTicketModalPlan(plan)}
             onRefresh={refreshAll}
+            recentlyUpdatedIds={recentlyUpdatedIds}
+          />
+        ) : tab === "graph" ? (
+          <DependencyGraphView
+            board={board}
+            onSelectTicket={(key) => setSelectedTicketKey(key)}
+            onNewPlan={() => setShowNewPlan(true)}
+            recentlyUpdatedIds={recentlyUpdatedIds}
+            focusTicketKey={focusGraphTicketKey}
+            onClearFocusTicket={() => setFocusGraphTicketKey(null)}
           />
         ) : (
           <PlansView
@@ -334,6 +555,12 @@ export default function App() {
           onSelectTicket={(key) => setSelectedTicketKey(key)}
           onClose={() => setSelectedTicketKey(null)}
           onUpdated={refreshAll}
+          liveVersion={liveVersion}
+          onViewInGraph={(key) => {
+            setSelectedTicketKey(null);
+            setFocusGraphTicketKey(key);
+            setTab("graph");
+          }}
         />
       )}
     </div>

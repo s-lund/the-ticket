@@ -26,12 +26,14 @@ export function BoardView({
   onNewPlan,
   onAddTicketForPlan,
   onRefresh,
+  recentlyUpdatedIds,
 }: {
   board: BoardData;
   onSelectTicket: (ticketKey: string) => void;
   onNewPlan: () => void;
   onAddTicketForPlan?: (plan: Plan) => void;
   onRefresh: () => void;
+  recentlyUpdatedIds?: Record<string, number>;
 }) {
   const [stripExpanded, setStripExpanded] = useState(true);
   const [filterPlanId, setFilterPlanId] = useState<string | null>(null);
@@ -458,6 +460,7 @@ export function BoardView({
                   ticket={t}
                   onClick={() => onSelectTicket(t.key)}
                   onDragStart={() => setDraggedKey(t.key)}
+                  isLiveUpdated={Boolean(recentlyUpdatedIds?.[t.id])}
                   onQuickStart={
                     !t.is_blocked && ["ready", "rework"].includes(t.status)
                       ? () => handleQuickStartWork(t.key)
@@ -491,6 +494,7 @@ export function BoardView({
                   ticket={t}
                   onClick={() => onSelectTicket(t.key)}
                   onDragStart={() => setDraggedKey(t.key)}
+                  isLiveUpdated={Boolean(recentlyUpdatedIds?.[t.id])}
                   onQuickStart={
                     !t.is_blocked && ["ready", "rework"].includes(t.status)
                       ? () => handleQuickStartWork(t.key)
@@ -524,6 +528,7 @@ export function BoardView({
                   ticket={t}
                   onClick={() => onSelectTicket(t.key)}
                   onDragStart={() => setDraggedKey(t.key)}
+                  isLiveUpdated={Boolean(recentlyUpdatedIds?.[t.id])}
                   onQuickStart={
                     !t.is_blocked && ["ready", "rework"].includes(t.status)
                       ? () => handleQuickStartWork(t.key)
@@ -602,6 +607,7 @@ export function BoardView({
                     ticket={t}
                     onClick={() => onSelectTicket(t.key)}
                     onDragStart={() => setDraggedKey(t.key)}
+                    isLiveUpdated={Boolean(recentlyUpdatedIds?.[t.id])}
                     subtleLabel="QA Passed · Awaiting Alignment"
                   />
                 ))}
@@ -632,6 +638,7 @@ export function BoardView({
                   ticket={t}
                   onClick={() => onSelectTicket(t.key)}
                   onDragStart={() => setDraggedKey(t.key)}
+                  isLiveUpdated={Boolean(recentlyUpdatedIds?.[t.id])}
                   onQuickStart={
                     !t.is_blocked && ["ready", "rework"].includes(t.status)
                       ? () => handleQuickStartWork(t.key)
@@ -715,12 +722,14 @@ function TicketCard({
   onDragStart,
   onQuickStart,
   subtleLabel,
+  isLiveUpdated = false,
 }: {
   ticket: Ticket;
   onClick: () => void;
   onDragStart: () => void;
   onQuickStart?: () => void;
   subtleLabel?: string;
+  isLiveUpdated?: boolean;
 }) {
   return (
     <div
@@ -728,6 +737,8 @@ function TicketCard({
       onDragStart={onDragStart}
       onClick={onClick}
       className={`group rounded-xl bg-white dark:bg-slate-900 border transition-all cursor-pointer shadow-xs hover:shadow-md hover:-translate-y-0.5 overflow-hidden ${
+        isLiveUpdated ? "live-flash-ring " : ""
+      }${
         ticket.status === "blocked_human"
           ? "border-rose-300 dark:border-rose-800"
           : ticket.status === "rework"

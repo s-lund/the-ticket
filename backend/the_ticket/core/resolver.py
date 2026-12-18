@@ -61,14 +61,36 @@ def _normalize_model_token(text: str) -> str:
     return text.strip().lower().replace(" ", "-").replace("_", "-")
 
 
+_PROVIDER_DOT_PREFIXES: tuple[str, ...] = (
+    "anthropic.",
+    "google.",
+    "openai.",
+    "meta.",
+    "mistral.",
+    "deepseek.",
+    "qwen.",
+)
+
+
 def _pattern_matches(model_name: str, pattern: str) -> bool:
     raw_model = model_name.strip().lower()
     raw_pattern = pattern.strip().lower()
-    if fnmatch.fnmatchcase(raw_model, raw_pattern):
-        return True
-    norm_model = _normalize_model_token(model_name)
-    norm_pattern = _normalize_model_token(pattern)
-    return fnmatch.fnmatchcase(norm_model, norm_pattern)
+    candidates = [raw_model]
+    # Support provider-prefixed IDs (OpenRouter, OpenCode, HuggingFace, Vertex), e.g.
+    # "deepseek/deepseek-v4.1-flash-1214" or "anthropic/claude-opus-5-5"
+    if "/" not in raw_pattern and "/" in raw_model:
+        candidates.append(raw_model.rsplit("/", 1)[-1])
+    # Support Bedrock-style dot-prefixed IDs, e.g. "anthropic.claude-opus-5-5"
+    if "." not in raw_pattern and any(raw_model.startswith(p) for p in _PROVIDER_DOT_PREFIXES):
+        candidates.append(raw_model.split(".", 1)[1])
+
+    norm_pattern = _normalize_model_token(raw_pattern)
+    for cand in candidates:
+        if fnmatch.fnmatchcase(cand, raw_pattern):
+            return True
+        if fnmatch.fnmatchcase(_normalize_model_token(cand), norm_pattern):
+            return True
+    return False
 
 
 def _lookup_tier_by_code(conn: sqlite3.Connection, code: str) -> sqlite3.Row | None:

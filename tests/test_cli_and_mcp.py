@@ -104,44 +104,44 @@ def test_cli_end_to_end_flow(tmp_path: Path) -> None:
     # Claiming TKT-2 before precondition TKT-1 finishes must fail
     blocked_claim = runner.invoke(
         cli_app,
-        ["claim", "TKT-2", "--stage", "dev", "--repo", str(repo), "--model", "gemini-3-flash", "--effort", "low", "--session", "dev-1", "--db", db, "--json"],
+        ["claim", "TKT-2", "--stage", "dev", "--repo", str(repo), "--model", "gemini-3.8-flash", "--effort", "low", "--session", "dev-1", "--db", db, "--json"],
     )
     assert blocked_claim.exit_code == 1
 
     # Claim TKT-1, attempt submit-dev before checking criterion -> fails; check -> succeeds!
     res = runner.invoke(
         cli_app,
-        ["claim", "TKT-1", "--stage", "dev", "--repo", str(repo), "--model", "gemini-3-flash", "--effort", "low", "--session", "dev-1", "--db", db, "--json"],
+        ["claim", "TKT-1", "--stage", "dev", "--repo", str(repo), "--model", "gemini-3.8-flash", "--effort", "low", "--session", "dev-1", "--db", db, "--json"],
     )
     assert res.exit_code == 0, res.output
     fail_dev = runner.invoke(
         cli_app,
-        ["submit-dev", "TKT-1", "--summary", "Added route", "--test", "pytest", "--repo", str(repo), "--model", "gemini-3-flash", "--effort", "low", "--session", "dev-1", "--db", db, "--json"],
+        ["submit-dev", "TKT-1", "--summary", "Added route", "--test", "pytest", "--repo", str(repo), "--model", "gemini-3.8-flash", "--effort", "low", "--session", "dev-1", "--db", db, "--json"],
     )
     assert fail_dev.exit_code == 1
 
     chk = runner.invoke(
         cli_app,
-        ["check", "TKT-1", "--criterion", "1", "--note", "curl verified 200", "--repo", str(repo), "--model", "gemini-3-flash", "--effort", "low", "--session", "dev-1", "--db", db, "--json"],
+        ["check", "TKT-1", "--criterion", "1", "--note", "curl verified 200", "--repo", str(repo), "--model", "gemini-3.8-flash", "--effort", "low", "--session", "dev-1", "--db", db, "--json"],
     )
     assert chk.exit_code == 0, chk.output
     assert json.loads(chk.output)["ticket"]["all_acceptance_criteria_checked"] is True
 
     ok_dev = runner.invoke(
         cli_app,
-        ["submit-dev", "TKT-1", "--summary", "Added route", "--test", "pytest", "--repo", str(repo), "--model", "gemini-3-flash", "--effort", "low", "--session", "dev-1", "--db", db, "--json"],
+        ["submit-dev", "TKT-1", "--summary", "Added route", "--test", "pytest", "--repo", str(repo), "--model", "gemini-3.8-flash", "--effort", "low", "--session", "dev-1", "--db", db, "--json"],
     )
     assert ok_dev.exit_code == 0, ok_dev.output
 
     # Pass QA on TKT-1 -> unblocks TKT-2!
     res = runner.invoke(
         cli_app,
-        ["claim", "TKT-1", "--stage", "qa", "--repo", str(repo), "--model", "claude-haiku-4", "--effort", "low", "--session", "qa-1", "--db", db, "--json"],
+        ["claim", "TKT-1", "--stage", "qa", "--repo", str(repo), "--model", "claude-haiku-5-5", "--effort", "low", "--session", "qa-1", "--db", db, "--json"],
     )
     assert res.exit_code == 0, res.output
     res = runner.invoke(
         cli_app,
-        ["submit-qa", "TKT-1", "--outcome", "pass", "--summary", "Verified", "--check", "pytest", "--repo", str(repo), "--model", "claude-haiku-4", "--effort", "low", "--session", "qa-1", "--db", db, "--json"],
+        ["submit-qa", "TKT-1", "--outcome", "pass", "--summary", "Verified", "--check", "pytest", "--repo", str(repo), "--model", "claude-haiku-5-5", "--effort", "low", "--session", "qa-1", "--db", db, "--json"],
     )
     assert res.exit_code == 0, res.output
 
@@ -157,7 +157,7 @@ def test_cli_end_to_end_flow(tmp_path: Path) -> None:
 
     dup_claim = runner.invoke(
         cli_app,
-        ["claim", "TKT-2", "--stage", "dev", "--repo", str(repo), "--model", "gemini-3-flash", "--effort", "low", "--session", "dev-2", "--db", db, "--json"],
+        ["claim", "TKT-2", "--stage", "dev", "--repo", str(repo), "--model", "gemini-3.8-flash", "--effort", "low", "--session", "dev-2", "--db", db, "--json"],
     )
     assert dup_claim.exit_code == 1
 
@@ -171,7 +171,7 @@ def test_cli_end_to_end_flow(tmp_path: Path) -> None:
     # Now agent dev-2 can claim TKT-2 cleanly
     res = runner.invoke(
         cli_app,
-        ["claim", "TKT-2", "--stage", "dev", "--repo", str(repo), "--model", "gemini-3-flash", "--effort", "low", "--session", "dev-2", "--db", db, "--json"],
+        ["claim", "TKT-2", "--stage", "dev", "--repo", str(repo), "--model", "gemini-3.8-flash", "--effort", "low", "--session", "dev-2", "--db", db, "--json"],
     )
     assert res.exit_code == 0, res.output
 
@@ -223,7 +223,7 @@ def test_mcp_server_tools_end_to_end(tmp_path: Path) -> None:
         primed = _parse(
             await mcp.call_tool(
                 "ticket_prime",
-                {"repo_path": str(repo), "model": "claude-opus-4-6", "effort": "max", "session_id": "mcp-p"},
+                {"repo_path": str(repo), "model": "claude-opus-5-5", "effort": "max", "session_id": "mcp-p"},
             )
         )
         assert primed["ok"] is True
@@ -231,7 +231,7 @@ def test_mcp_server_tools_end_to_end(tmp_path: Path) -> None:
 
         await mcp.call_tool(
             "ticket_claim_planning",
-            {"plan_key": "PLN-1", "repo_path": str(repo), "model": "claude-opus-4-6", "effort": "max", "session_id": "mcp-p"},
+            {"plan_key": "PLN-1", "repo_path": str(repo), "model": "claude-opus-5-5", "effort": "max", "session_id": "mcp-p"},
         )
         sub = _parse(
             await mcp.call_tool(
@@ -239,7 +239,7 @@ def test_mcp_server_tools_end_to_end(tmp_path: Path) -> None:
                 {
                     "plan_key": "PLN-1",
                     "repo_path": str(repo),
-                    "model": "claude-opus-4-6",
+                    "model": "claude-opus-5-5",
                     "effort": "max",
                     "session_id": "mcp-p",
                     "spec_md": "Tiny plan via MCP",
@@ -255,7 +255,7 @@ def test_mcp_server_tools_end_to_end(tmp_path: Path) -> None:
         started_mcp = _parse(
             await mcp.call_tool(
                 "ticket_start_work",
-                {"ticket_key": t_key, "repo_path": str(repo), "model": "claude-sonnet-4-6", "effort": "low", "session_id": "mcp-d"},
+                {"ticket_key": t_key, "repo_path": str(repo), "model": "claude-sonnet-5-5", "effort": "low", "session_id": "mcp-d"},
             )
         )
         assert started_mcp["ticket"]["status"] == "in_dev"
@@ -264,7 +264,7 @@ def test_mcp_server_tools_end_to_end(tmp_path: Path) -> None:
         parallel_blocked = _parse(
             await mcp.call_tool(
                 "ticket_start_work",
-                {"ticket_key": t_key, "repo_path": str(repo), "model": "gpt-5.3-codex", "effort": "medium", "session_id": "mcp-other"},
+                {"ticket_key": t_key, "repo_path": str(repo), "model": "gpt-6.3-sol", "effort": "medium", "session_id": "mcp-other"},
             )
         )
         assert parallel_blocked["error"] == "conflict"
@@ -272,7 +272,7 @@ def test_mcp_server_tools_end_to_end(tmp_path: Path) -> None:
         stopped_mcp = _parse(
             await mcp.call_tool(
                 "ticket_stop_work",
-                {"ticket_key": t_key, "repo_path": str(repo), "model": "claude-sonnet-4-6", "effort": "low", "session_id": "mcp-d"},
+                {"ticket_key": t_key, "repo_path": str(repo), "model": "claude-sonnet-5-5", "effort": "low", "session_id": "mcp-d"},
             )
         )
         assert stopped_mcp["ticket"]["status"] == "ready"
@@ -280,7 +280,7 @@ def test_mcp_server_tools_end_to_end(tmp_path: Path) -> None:
         # Dev -> QA -> Alignment all through MCP
         await mcp.call_tool(
             "ticket_claim",
-            {"ticket_key": t_key, "stage": "dev", "repo_path": str(repo), "model": "claude-sonnet-4-6", "effort": "low", "session_id": "mcp-d"},
+            {"ticket_key": t_key, "stage": "dev", "repo_path": str(repo), "model": "claude-sonnet-5-5", "effort": "low", "session_id": "mcp-d"},
         )
         # Cannot submit dev before acceptance criteria are check-marked
         blocked_submit = _parse(
@@ -289,7 +289,7 @@ def test_mcp_server_tools_end_to_end(tmp_path: Path) -> None:
                 {
                     "ticket_key": t_key,
                     "repo_path": str(repo),
-                    "model": "claude-sonnet-4-6",
+                    "model": "claude-sonnet-5-5",
                     "effort": "low",
                     "session_id": "mcp-d",
                     "summary": "Implemented helper",
@@ -308,7 +308,7 @@ def test_mcp_server_tools_end_to_end(tmp_path: Path) -> None:
                     "checked": True,
                     "evidence_note": "Unit tests added and passing",
                     "repo_path": str(repo),
-                    "model": "claude-sonnet-4-6",
+                    "model": "claude-sonnet-5-5",
                     "effort": "low",
                     "session_id": "mcp-d",
                 },
@@ -321,7 +321,7 @@ def test_mcp_server_tools_end_to_end(tmp_path: Path) -> None:
             {
                 "ticket_key": t_key,
                 "repo_path": str(repo),
-                "model": "claude-sonnet-4-6",
+                "model": "claude-sonnet-5-5",
                 "effort": "low",
                 "session_id": "mcp-d",
                 "summary": "Implemented helper",
@@ -330,14 +330,14 @@ def test_mcp_server_tools_end_to_end(tmp_path: Path) -> None:
         )
         await mcp.call_tool(
             "ticket_claim",
-            {"ticket_key": t_key, "stage": "qa", "repo_path": str(repo), "model": "gpt-5.3-codex", "effort": "medium", "session_id": "mcp-q"},
+            {"ticket_key": t_key, "stage": "qa", "repo_path": str(repo), "model": "gpt-6.3-sol", "effort": "medium", "session_id": "mcp-q"},
         )
         await mcp.call_tool(
             "ticket_submit_qa",
             {
                 "ticket_key": t_key,
                 "repo_path": str(repo),
-                "model": "gpt-5.3-codex",
+                "model": "gpt-6.3-sol",
                 "effort": "medium",
                 "session_id": "mcp-q",
                 "outcome": "pass",
@@ -347,7 +347,7 @@ def test_mcp_server_tools_end_to_end(tmp_path: Path) -> None:
         )
         await mcp.call_tool(
             "ticket_claim_alignment",
-            {"entity_type": "plan", "entity_key": "PLN-1", "repo_path": str(repo), "model": "claude-opus-4-6", "effort": "max", "session_id": "mcp-a"},
+            {"entity_type": "plan", "entity_key": "PLN-1", "repo_path": str(repo), "model": "claude-opus-5-5", "effort": "max", "session_id": "mcp-a"},
         )
         aligned = _parse(
             await mcp.call_tool(
@@ -356,7 +356,7 @@ def test_mcp_server_tools_end_to_end(tmp_path: Path) -> None:
                     "entity_type": "plan",
                     "entity_key": "PLN-1",
                     "repo_path": str(repo),
-                    "model": "claude-opus-4-6",
+                    "model": "claude-opus-5-5",
                     "effort": "max",
                     "session_id": "mcp-a",
                     "outcome": "aligned",

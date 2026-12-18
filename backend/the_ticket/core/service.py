@@ -31,7 +31,7 @@ from the_ticket.core.models import (
     ValidationError,
 )
 from the_ticket.core.resolver import normalize_effort, resolve_identity
-from the_ticket.core.seed import ensure_seed_data
+from the_ticket.core.seed import ensure_seed_data, reset_default_model_mappings
 
 
 def _slugify(value: str) -> str:
@@ -999,6 +999,16 @@ class TicketHubService:
                 """,
                 (pid, clean_slug, name.strip(), repo_path.strip(), norm, description.strip(), cfg.model_dump_json(), now, now),
             )
+            self._record_event(
+                conn,
+                project_id=pid,
+                entity_type="project",
+                entity_id=pid,
+                event_type="project_created",
+                actor_type="system",
+                actor_label="Hub",
+                payload={"slug": clean_slug, "name": name.strip()},
+            )
             row = conn.execute("SELECT * FROM projects WHERE id = ?", (pid,)).fetchone()
             return self._serialize_project(row)
 
@@ -1031,6 +1041,16 @@ class TicketHubService:
                 WHERE id = ?
                 """,
                 (new_name, new_desc, new_repo, new_norm, cfg.model_dump_json(), now, row["id"]),
+            )
+            self._record_event(
+                conn,
+                project_id=row["id"],
+                entity_type="project",
+                entity_id=row["id"],
+                event_type="project_updated",
+                actor_type="system",
+                actor_label="Hub",
+                payload={"slug": row["slug"], "name": new_name},
             )
             updated = conn.execute("SELECT * FROM projects WHERE id = ?", (row["id"],)).fetchone()
             return self._serialize_project(updated)
@@ -1099,6 +1119,7 @@ class TicketHubService:
         tier_code: str,
         priority: int = 100,
         notes: str = "",
+        category: str | None = None,
     ) -> dict[str, Any]:
         pattern = model_pattern.strip()
         if not pattern:
@@ -1106,32 +1127,49 @@ class TicketHubService:
         effort = "*" if effort_level.strip() == "*" else (normalize_effort(effort_level) or "")
         if not effort:
             raise ValidationError("effort_level cannot be empty.")
+        valid_categories = {"proprietary", "open_source", "custom"}
+        if category is not None and category not in valid_categories:
+            raise ValidationError(
+                f"Invalid category '{category}'. Expected one of: {', '.join(sorted(valid_categories))}."
+            )
         with self.db.transaction() as conn:
             tier = self._get_tier_row(conn, tier_code)
             now = utc_now_iso()
             existing = conn.execute(
-                "SELECT id FROM model_mappings WHERE model_pattern = ? AND effort_level = ?",
+                "SELECT id, category FROM model_mappings WHERE model_pattern = ? AND effort_level = ?",
                 (pattern, effort),
             ).fetchone()
             if existing:
                 mid = existing["id"]
+                eff_category = category if category is not None else existing["category"]
                 conn.execute(
                     """
                     UPDATE model_mappings
-                    SET display_name = ?, tier_id = ?, priority = ?, notes = ?, updated_at = ?
+                    SET display_name = ?, tier_id = ?, category = ?, priority = ?, notes = ?, updated_at = ?
                     WHERE id = ?
                     """,
-                    (display_name.strip() or pattern, tier["id"], priority, notes.strip(), now, mid),
+                    (display_name.strip() or pattern, tier["id"], eff_category, priority, notes.strip(), now, mid),
                 )
             else:
                 mid = f"map_{uuid.uuid4().hex[:12]}"
+                eff_category = category if category is not None else "custom"
                 conn.execute(
                     """
                     INSERT INTO model_mappings
-                        (id, model_pattern, display_name, effort_level, tier_id, notes, priority, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        (id, model_pattern, display_name, effort_level, tier_id, category, notes, priority, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (mid, pattern, display_name.strip() or pattern, effort, tier["id"], notes.strip(), priority, now),
+                    (
+                        mid,
+                        pattern,
+                        display_name.strip() or pattern,
+                        effort,
+                        tier["id"],
+                        eff_category,
+                        notes.strip(),
+                        priority,
+                        now,
+                    ),
                 )
             row = conn.execute(
                 """
@@ -1142,6 +1180,11 @@ class TicketHubService:
                 (mid,),
             ).fetchone()
             return dict(row)
+
+    def reset_model_mappings(self, *, replace_all: bool = True) -> list[dict[str, Any]]:
+        with self.db.transaction() as conn:
+            reset_default_model_mappings(conn, replace_all=replace_all)
+        return self.list_model_mappings()
 
     def delete_model_mapping(self, mapping_id: str) -> dict[str, Any]:
         with self.db.transaction() as conn:
@@ -3887,3 +3930,30 @@ class TicketHubService:
                 }
                 for r in rows
             ]
+
+    def expire_stale_leases_if_due(self, project_ref: str | None = None) -> int:
+        now = utc_now_iso()
+        with self.db.read() as conn:
+            if project_ref:
+                proj = self._get_project_row(conn, project_ref)
+                due = conn.execute(
+                    """
+                    SELECT 1 FROM leases
+                    WHERE project_id = ? AND released_at IS NULL AND manual_lock = 0 AND expires_at < ?
+                    LIMIT 1
+                    """,
+                    (proj["id"], now),
+                ).fetchone()
+            else:
+                due = conn.execute(
+                    """
+                    SELECT 1 FROM leases
+                    WHERE released_at IS NULL AND manual_lock = 0 AND expires_at < ?
+                    LIMIT 1
+                    """,
+                    (now,),
+                ).fetchone()
+        if not due:
+            return 0
+        with self.db.transaction() as conn:
+            return self._expire_stale_leases(conn)

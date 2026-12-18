@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -41,6 +41,8 @@ export function CardDrawer({
   onSelectTicket,
   onClose,
   onUpdated,
+  liveVersion = 0,
+  onViewInGraph,
 }: {
   projectSlug: string;
   ticketKey: string;
@@ -49,6 +51,8 @@ export function CardDrawer({
   onSelectTicket: (ticketKey: string) => void;
   onClose: () => void;
   onUpdated: () => void;
+  liveVersion?: number;
+  onViewInGraph?: (ticketKey: string) => void;
 }) {
   const [detail, setDetail] = useState<TicketDetail | null>(null);
   const [tab, setTab] = useState<"handoffs" | "comments" | "timeline">("handoffs");
@@ -61,15 +65,16 @@ export function CardDrawer({
   const [branchInput, setBranchInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const lastLiveVersionRef = useRef<number>(liveVersion);
 
-  async function load() {
+  const load = useCallback(async () => {
     try {
       const data = await api.getTicketDetail(projectSlug, ticketKey);
       setDetail(data);
     } catch (err) {
       setError((err as Error).message);
     }
-  }
+  }, [projectSlug, ticketKey]);
 
   useEffect(() => {
     setError(null);
@@ -80,7 +85,15 @@ export function CardDrawer({
     setWorkerLabelInput("");
     setBranchInput("");
     load();
-  }, [projectSlug, ticketKey]);
+  }, [load]);
+
+  // Live SSE auto-refresh while drawer is open without resetting draft inputs
+  useEffect(() => {
+    if (lastLiveVersionRef.current !== liveVersion) {
+      lastLiveVersionRef.current = liveVersion;
+      load();
+    }
+  }, [liveVersion, load]);
 
   async function changeTier(tierCode: string) {
     setBusy(true);
@@ -700,9 +713,21 @@ export function CardDrawer({
                       </span>
                     )}
                   </div>
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                    Must finish before Dev starts
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Must finish before Dev starts
+                    </span>
+                    {onViewInGraph && (
+                      <button
+                        type="button"
+                        onClick={() => onViewInGraph(ticketKey)}
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-indigo-400 px-2 py-0.5 text-[10px] font-semibold text-indigo-600 dark:text-indigo-400"
+                      >
+                        <GitBranch className="h-3 w-3" />
+                        View in Graph
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {t.preconditions.length === 0 && subplanBlockers.length === 0 ? (

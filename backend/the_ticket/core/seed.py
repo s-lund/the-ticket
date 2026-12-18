@@ -58,54 +58,202 @@ DEFAULT_TIERS: list[dict[str, object]] = [
     },
 ]
 
-# Illustrates effective capability of (model, thinking_effort):
-# small effort shifts may stay in the same tier, while larger jumps (e.g. low -> high/xhigh)
-# promote the same model into a higher capability tier.
-DEFAULT_MODEL_MAPPINGS: list[tuple[str, str, str, str, int, str]] = [
-    # (model_pattern, display_name, effort_level, tier_code, priority, notes)
-    # Gemini 4 Neon
-    ("gemini-4-neon*", "Gemini 4 Neon", "low", "T2", 120, "Fast mode for standard tickets"),
-    ("gemini-4-neon*", "Gemini 4 Neon", "medium", "T3", 120, "Deep implementation & QA"),
-    ("gemini-4-neon*", "Gemini 4 Neon", "high", "T4", 120, "Frontier planning, alignment & hard dev"),
-    ("gemini-4-neon*", "Gemini 4 Neon", "xhigh", "T4", 120, "Maximum reasoning for planning & alignment"),
-    ("gemini-4-neon*", "Gemini 4 Neon", "max", "T4", 120, "Maximum reasoning alias"),
-    # Gemini 3 / 2.5 Pro
-    ("gemini-*-pro*", "Gemini Pro", "low", "T2", 100, "Standard tasks"),
-    ("gemini-*-pro*", "Gemini Pro", "medium", "T2", 100, "Standard tasks"),
-    ("gemini-*-pro*", "Gemini Pro", "high", "T3", 100, "Deep reasoning jump"),
-    ("gemini-*-pro*", "Gemini Pro", "xhigh", "T4", 100, "Frontier reasoning jump"),
-    # Gemini Flash
-    ("gemini-*-flash*", "Gemini Flash", "low", "T1", 100, "Fast mechanical edits"),
-    ("gemini-*-flash*", "Gemini Flash", "medium", "T1", 100, "Fast mechanical edits"),
-    ("gemini-*-flash*", "Gemini Flash", "high", "T2", 100, "Standard implementation jump"),
-    ("gemini-*-flash*", "Gemini Flash", "xhigh", "T2", 100, "Standard implementation"),
-    # Claude Opus 4.6
-    ("claude-opus-4-6*", "Claude Opus 4.6", "low", "T3", 120, "Deep dev even at low effort"),
-    ("claude-opus-4-6*", "Claude Opus 4.6", "medium", "T3", 120, "Deep dev & QA"),
-    ("claude-opus-4-6*", "Claude Opus 4.6", "high", "T4", 120, "Frontier planning & alignment"),
-    ("claude-opus-4-6*", "Claude Opus 4.6", "xhigh", "T4", 120, "Frontier planning & alignment"),
-    ("claude-opus-4-6*", "Claude Opus 4.6", "max", "T4", 120, "Frontier planning & alignment"),
-    # Claude Sonnet 4.6
-    ("claude-sonnet-4-6*", "Claude Sonnet 4.6", "low", "T2", 120, "Standard implementation"),
-    ("claude-sonnet-4-6*", "Claude Sonnet 4.6", "medium", "T2", 120, "Standard implementation"),
-    ("claude-sonnet-4-6*", "Claude Sonnet 4.6", "high", "T3", 120, "Deep dev & thorough QA"),
-    ("claude-sonnet-4-6*", "Claude Sonnet 4.6", "xhigh", "T3", 120, "Deep dev & thorough QA"),
-    ("claude-sonnet-4-6*", "Claude Sonnet 4.6", "max", "T3", 120, "Deep dev & thorough QA"),
-    # Claude Haiku
-    ("claude-haiku*", "Claude Haiku", "low", "T1", 100, "Fast chores & edits"),
-    ("claude-haiku*", "Claude Haiku", "medium", "T1", 100, "Fast chores & edits"),
-    ("claude-haiku*", "Claude Haiku", "high", "T2", 100, "Standard single-module tasks"),
-    # GPT-5.3 Codex / GPT-5
-    ("gpt-5.3-codex*", "GPT-5.3 Codex", "low", "T2", 120, "Standard coding tasks"),
-    ("gpt-5.3-codex*", "GPT-5.3 Codex", "medium", "T2", 120, "Standard coding tasks"),
-    ("gpt-5.3-codex*", "GPT-5.3 Codex", "high", "T3", 120, "Deep coding & debugging"),
-    ("gpt-5.3-codex*", "GPT-5.3 Codex", "xhigh", "T4", 120, "Frontier planning & alignment jump"),
-    ("gpt-5.3-codex*", "GPT-5.3 Codex", "max", "T4", 120, "Frontier planning & alignment"),
-    ("gpt-5*", "GPT-5", "low", "T2", 90, "Standard tasks"),
-    ("gpt-5*", "GPT-5", "medium", "T3", 90, "Deep tasks"),
-    ("gpt-5*", "GPT-5", "high", "T4", 90, "Frontier tasks"),
-    ("gpt-5*", "GPT-5", "xhigh", "T4", 90, "Frontier tasks"),
+# Version-agnostic (provider, model class) capability defaults.
+# Because model versions evolve rapidly (e.g. gpt-6.3-astra -> gpt-7-astra, claude-opus-5-5 -> claude-opus-6),
+# defaults target durable model classes across both proprietary and open-weights ecosystems.
+# Users can still add higher-priority version-pinned overrides anytime if a specific version diverges.
+# Tuple format: (model_pattern, display_name, effort_level, tier_code, priority, notes, category)
+DEFAULT_MODEL_MAPPINGS: list[tuple[str, str, str, str, int, str, str]] = [
+    # ------------------------------------------------------------------
+    # Proprietary Model Classes (Version-Agnostic)
+    # ------------------------------------------------------------------
+    # Google Gemini (Carbon / Neon / Hydrogen / Flash / Flash Lite)
+    ("gemini-*-carbon*", "Gemini Carbon", "low", "T3", 120, "Deep reasoning even at low effort", "proprietary"),
+    ("gemini-*-carbon*", "Gemini Carbon", "medium", "T4", 120, "Frontier planning, architecture & hard dev (default)", "proprietary"),
+    ("gemini-*-carbon*", "Gemini Carbon", "high", "T4", 120, "Maximum frontier reasoning & alignment", "proprietary"),
+    ("gemini-*-carbon*", "Gemini Carbon", "xhigh", "T4", 120, "Maximum frontier reasoning alias", "proprietary"),
+    ("gemini-*-carbon*", "Gemini Carbon", "max", "T4", 120, "Maximum frontier reasoning alias", "proprietary"),
+    ("gemini-*-neon*", "Gemini Neon", "low", "T2", 120, "Fast mode for standard tickets", "proprietary"),
+    ("gemini-*-neon*", "Gemini Neon", "medium", "T3", 120, "Deep implementation & QA", "proprietary"),
+    ("gemini-*-neon*", "Gemini Neon", "high", "T4", 120, "Frontier planning, alignment & hard dev (default)", "proprietary"),
+    ("gemini-*-neon*", "Gemini Neon", "xhigh", "T4", 120, "Maximum reasoning for planning & alignment", "proprietary"),
+    ("gemini-*-neon*", "Gemini Neon", "max", "T4", 120, "Maximum reasoning alias", "proprietary"),
+    ("gemini-*-hydrogen*", "Gemini Hydrogen", "low", "T1", 120, "Fast mechanical edits & subtasks", "proprietary"),
+    ("gemini-*-hydrogen*", "Gemini Hydrogen", "medium", "T2", 120, "Standard single-module dev & QA", "proprietary"),
+    ("gemini-*-hydrogen*", "Gemini Hydrogen", "high", "T3", 120, "Deep implementation & debugging jump (default)", "proprietary"),
+    ("gemini-*-hydrogen*", "Gemini Hydrogen", "xhigh", "T3", 120, "Deep reasoning & thorough QA", "proprietary"),
+    ("gemini-*-hydrogen*", "Gemini Hydrogen", "max", "T3", 120, "Deep reasoning alias", "proprietary"),
+    ("gemini-*-flash*", "Gemini Flash", "low", "T1", 110, "Fast mechanical edits & agent loops", "proprietary"),
+    ("gemini-*-flash*", "Gemini Flash", "medium", "T2", 110, "Standard implementation", "proprietary"),
+    ("gemini-*-flash*", "Gemini Flash", "high", "T2", 110, "Standard dev & QA", "proprietary"),
+    ("gemini-*-flash*", "Gemini Flash", "xhigh", "T3", 110, "Deep reasoning jump", "proprietary"),
+    ("gemini-*-flash-lite*", "Gemini Flash Lite", "low", "T1", 120, "Ultra-fast mechanical chores & extraction", "proprietary"),
+    ("gemini-*-flash-lite*", "Gemini Flash Lite", "medium", "T1", 120, "Fast mechanical chores & docs", "proprietary"),
+    ("gemini-*-flash-lite*", "Gemini Flash Lite", "high", "T2", 120, "Standard localized tasks", "proprietary"),
+    ("gemini-*-flash-lite*", "Gemini Flash Lite", "xhigh", "T2", 120, "Standard localized tasks", "proprietary"),
+    # Anthropic Claude (Fable / Opus / Sonnet / Haiku)
+    ("claude-fable*", "Claude Fable", "low", "T3", 120, "Deep reasoning even at low effort", "proprietary"),
+    ("claude-fable*", "Claude Fable", "medium", "T4", 120, "Frontier planning & long-horizon architecture", "proprietary"),
+    ("claude-fable*", "Claude Fable", "high", "T4", 120, "Frontier planning, alignment & hard dev", "proprietary"),
+    ("claude-fable*", "Claude Fable", "xhigh", "T4", 120, "Maximum long-horizon reasoning", "proprietary"),
+    ("claude-fable*", "Claude Fable", "max", "T4", 120, "Maximum long-horizon reasoning", "proprietary"),
+    ("claude-opus*", "Claude Opus", "low", "T3", 120, "Deep dev even at low effort", "proprietary"),
+    ("claude-opus*", "Claude Opus", "medium", "T3", 120, "Deep dev & QA (default)", "proprietary"),
+    ("claude-opus*", "Claude Opus", "high", "T4", 120, "Frontier planning & alignment", "proprietary"),
+    ("claude-opus*", "Claude Opus", "xhigh", "T4", 120, "Frontier planning & alignment", "proprietary"),
+    ("claude-opus*", "Claude Opus", "max", "T4", 120, "Frontier planning & alignment", "proprietary"),
+    ("claude-sonnet*", "Claude Sonnet", "low", "T2", 120, "Standard implementation", "proprietary"),
+    ("claude-sonnet*", "Claude Sonnet", "medium", "T2", 120, "Standard implementation & QA", "proprietary"),
+    ("claude-sonnet*", "Claude Sonnet", "high", "T3", 120, "Deep dev & thorough QA", "proprietary"),
+    ("claude-sonnet*", "Claude Sonnet", "xhigh", "T3", 120, "Deep dev & cross-module work", "proprietary"),
+    ("claude-sonnet*", "Claude Sonnet", "max", "T4", 120, "Frontier reasoning jump at max effort", "proprietary"),
+    ("claude-haiku*", "Claude Haiku", "low", "T1", 120, "Fast chores & mechanical edits", "proprietary"),
+    ("claude-haiku*", "Claude Haiku", "medium", "T1", 120, "Fast chores & localized edits (default)", "proprietary"),
+    ("claude-haiku*", "Claude Haiku", "high", "T2", 120, "Standard single-module tasks", "proprietary"),
+    ("claude-haiku*", "Claude Haiku", "xhigh", "T2", 120, "Standard implementation & QA", "proprietary"),
+    # OpenAI GPT (Astra / Sol / Terra / Luna)
+    ("gpt-*-astra*", "GPT Astra", "low", "T3", 120, "Deep coding even at low effort", "proprietary"),
+    ("gpt-*-astra*", "GPT Astra", "medium", "T3", 120, "Deep dev & QA", "proprietary"),
+    ("gpt-*-astra*", "GPT Astra", "high", "T4", 120, "Frontier planning, alignment & architecture", "proprietary"),
+    ("gpt-*-astra*", "GPT Astra", "xhigh", "T4", 120, "Frontier planning & hard systems work", "proprietary"),
+    ("gpt-*-astra*", "GPT Astra", "max", "T4", 120, "Maximum frontier reasoning", "proprietary"),
+    ("gpt-*-sol*", "GPT Sol", "low", "T2", 120, "Fast standard coding tasks", "proprietary"),
+    ("gpt-*-sol*", "GPT Sol", "medium", "T2", 120, "Standard implementation & QA", "proprietary"),
+    ("gpt-*-sol*", "GPT Sol", "high", "T3", 120, "Deep coding & debugging jump", "proprietary"),
+    ("gpt-*-sol*", "GPT Sol", "xhigh", "T4", 120, "Frontier planning & alignment jump", "proprietary"),
+    ("gpt-*-sol*", "GPT Sol", "max", "T4", 120, "Frontier reasoning", "proprietary"),
+    ("gpt-*-terra*", "GPT Terra", "low", "T1", 120, "Fast structured edits & routine tasks", "proprietary"),
+    ("gpt-*-terra*", "GPT Terra", "medium", "T2", 120, "Balanced general-purpose dev & QA", "proprietary"),
+    ("gpt-*-terra*", "GPT Terra", "high", "T2", 120, "Standard multi-step implementation", "proprietary"),
+    ("gpt-*-terra*", "GPT Terra", "xhigh", "T3", 120, "Deep debugging & verification jump", "proprietary"),
+    ("gpt-*-terra*", "GPT Terra", "max", "T3", 120, "Deep reasoning cap", "proprietary"),
+    ("gpt-*-luna*", "GPT Luna", "low", "T1", 120, "Fast mechanical edits & chores", "proprietary"),
+    ("gpt-*-luna*", "GPT Luna", "medium", "T1", 120, "Fast mechanical edits & simple tests", "proprietary"),
+    ("gpt-*-luna*", "GPT Luna", "high", "T2", 120, "Standard single-module tasks", "proprietary"),
+    ("gpt-*-luna*", "GPT Luna", "xhigh", "T2", 120, "Standard dev & QA", "proprietary"),
+    # ------------------------------------------------------------------
+    # Open-Weights Model Classes (Version-Agnostic Family + Class)
+    # ------------------------------------------------------------------
+    # DeepSeek (Flagship V-series / Flash — MIT)
+    ("deepseek-v*", "DeepSeek Flagship", "low", "T2", 105, "Open-weights standard coding & refactors (MIT)", "open_source"),
+    ("deepseek-v*", "DeepSeek Flagship", "medium", "T3", 105, "Deep algorithmic dev & QA (MIT)", "open_source"),
+    ("deepseek-v*", "DeepSeek Flagship", "high", "T3", 105, "Deep cross-module debugging (MIT)", "open_source"),
+    ("deepseek-v*", "DeepSeek Flagship", "xhigh", "T4", 105, "Frontier reasoning & alignment jump (MIT)", "open_source"),
+    ("deepseek-v*", "DeepSeek Flagship", "max", "T4", 105, "Frontier reasoning (MIT)", "open_source"),
+    ("deepseek-*-flash*", "DeepSeek Flash", "low", "T1", 120, "Fast MoE mechanical edits (MIT)", "open_source"),
+    ("deepseek-*-flash*", "DeepSeek Flash", "medium", "T2", 120, "Standard implementation & QA (MIT)", "open_source"),
+    ("deepseek-*-flash*", "DeepSeek Flash", "high", "T3", 120, "Deep coding & debugging jump (MIT)", "open_source"),
+    ("deepseek-*-flash*", "DeepSeek Flash", "xhigh", "T3", 120, "Deep implementation & QA (MIT)", "open_source"),
+    ("deepseek-*-flash*", "DeepSeek Flash", "max", "T3", 120, "Deep reasoning cap (MIT)", "open_source"),
+    # Moonshot Kimi (K-series Flagship)
+    ("kimi-k*", "Kimi Flagship", "low", "T2", 110, "Open-weights standard repo tasks", "open_source"),
+    ("kimi-k*", "Kimi Flagship", "medium", "T3", 110, "Deep multi-file implementation", "open_source"),
+    ("kimi-k*", "Kimi Flagship", "high", "T3", 110, "Deep agentic debugging & QA", "open_source"),
+    ("kimi-k*", "Kimi Flagship", "xhigh", "T4", 110, "Frontier long-horizon planning & alignment", "open_source"),
+    ("kimi-k*", "Kimi Flagship", "max", "T4", 110, "Frontier reasoning", "open_source"),
+    # Z.ai / Zhipu GLM (Flagship / Flash)
+    ("glm-*", "GLM Flagship", "low", "T2", 105, "Long-context open-weights standard coding", "open_source"),
+    ("glm-*", "GLM Flagship", "medium", "T2", 105, "Standard multi-file dev & QA", "open_source"),
+    ("glm-*", "GLM Flagship", "high", "T3", 105, "Deep debugging & tool-use jump", "open_source"),
+    ("glm-*", "GLM Flagship", "xhigh", "T3", 105, "Deep cross-module work", "open_source"),
+    ("glm-*", "GLM Flagship", "max", "T4", 105, "Frontier jump at max effort", "open_source"),
+    ("glm-*-flash*", "GLM Flash", "low", "T1", 120, "Fast MIT-licensed mechanical edits", "open_source"),
+    ("glm-*-flash*", "GLM Flash", "medium", "T2", 120, "Standard single-module dev (MIT)", "open_source"),
+    ("glm-*-flash*", "GLM Flash", "high", "T2", 120, "Standard implementation & QA (MIT)", "open_source"),
+    ("glm-*-flash*", "GLM Flash", "xhigh", "T3", 120, "Deep reasoning jump (MIT)", "open_source"),
+    ("glm-*-flash*", "GLM Flash", "max", "T3", 120, "Deep reasoning cap (MIT)", "open_source"),
+    # Alibaba Qwen (Max / Coder / Standard & Flash — Apache 2.0)
+    ("qwen*-max*", "Qwen Max", "low", "T2", 125, "Flagship open-weights standard coding", "open_source"),
+    ("qwen*-max*", "Qwen Max", "medium", "T3", 125, "Deep implementation & QA", "open_source"),
+    ("qwen*-max*", "Qwen Max", "high", "T3", 125, "Deep cross-module engineering", "open_source"),
+    ("qwen*-max*", "Qwen Max", "xhigh", "T4", 125, "Frontier reasoning jump", "open_source"),
+    ("qwen*-max*", "Qwen Max", "max", "T4", 125, "Frontier reasoning", "open_source"),
+    ("qwen*-coder*", "Qwen Coder", "low", "T1", 120, "Fast local boilerplate & chores (Apache 2.0)", "open_source"),
+    ("qwen*-coder*", "Qwen Coder", "medium", "T2", 120, "Standard local coding (Apache 2.0)", "open_source"),
+    ("qwen*-coder*", "Qwen Coder", "high", "T2", 120, "Standard dev & unit tests (Apache 2.0)", "open_source"),
+    ("qwen*-coder*", "Qwen Coder", "xhigh", "T3", 120, "Deep local debugging jump (Apache 2.0)", "open_source"),
+    ("qwen*", "Qwen Standard / Flash", "low", "T1", 100, "Fast single-GPU local edits (Apache 2.0)", "open_source"),
+    ("qwen*", "Qwen Standard / Flash", "medium", "T2", 100, "Standard local single-module dev (Apache 2.0)", "open_source"),
+    ("qwen*", "Qwen Standard / Flash", "high", "T2", 100, "Standard implementation & QA (Apache 2.0)", "open_source"),
+    ("qwen*", "Qwen Standard / Flash", "xhigh", "T3", 100, "Deep local debugging jump (Apache 2.0)", "open_source"),
+    # MiniMax (Flagship M-series / Flash)
+    ("minimax-m*", "MiniMax Flagship", "low", "T2", 105, "Open-weights standard implementation", "open_source"),
+    ("minimax-m*", "MiniMax Flagship", "medium", "T2", 105, "Standard dev & QA", "open_source"),
+    ("minimax-m*", "MiniMax Flagship", "high", "T3", 105, "Deep coding & debugging", "open_source"),
+    ("minimax-m*", "MiniMax Flagship", "xhigh", "T3", 105, "Deep reasoning", "open_source"),
+    ("minimax-*-flash*", "MiniMax Flash", "low", "T1", 120, "Fast mechanical tasks", "open_source"),
+    ("minimax-*-flash*", "MiniMax Flash", "medium", "T2", 120, "Standard single-module tasks", "open_source"),
+    ("minimax-*-flash*", "MiniMax Flash", "high", "T2", 120, "Standard implementation & QA", "open_source"),
+    ("minimax-*-flash*", "MiniMax Flash", "xhigh", "T2", 120, "Standard dev cap", "open_source"),
+    # Mistral Devstral (Flagship / Small)
+    ("devstral*", "Devstral", "low", "T2", 105, "Open-weights tool-use & standard coding", "open_source"),
+    ("devstral*", "Devstral", "medium", "T2", 105, "Standard agentic dev & QA", "open_source"),
+    ("devstral*", "Devstral", "high", "T3", 105, "Deep agentic debugging & refactors", "open_source"),
+    ("devstral*", "Devstral", "xhigh", "T3", 105, "Deep reasoning", "open_source"),
+    ("devstral-small*", "Devstral Small", "low", "T1", 120, "Fast local edits & chores", "open_source"),
+    ("devstral-small*", "Devstral Small", "medium", "T1", 120, "Fast localized edits", "open_source"),
+    ("devstral-small*", "Devstral Small", "high", "T2", 120, "Standard single-module local coding", "open_source"),
+    ("devstral-small*", "Devstral Small", "xhigh", "T2", 120, "Standard local dev cap", "open_source"),
+    # Meta Muse Open-Weights (Spark / Glimmer)
+    ("muse-spark*", "Muse Spark", "low", "T2", 115, "Open-weights standard agentic coding", "open_source"),
+    ("muse-spark*", "Muse Spark", "medium", "T3", 115, "Deep multi-file implementation", "open_source"),
+    ("muse-spark*", "Muse Spark", "high", "T3", 115, "Deep agentic debugging & QA", "open_source"),
+    ("muse-spark*", "Muse Spark", "xhigh", "T4", 115, "Frontier reasoning & alignment jump", "open_source"),
+    ("muse-spark*", "Muse Spark", "max", "T4", 115, "Frontier reasoning", "open_source"),
+    ("muse-glimmer*", "Muse Glimmer", "low", "T1", 115, "Fast single-GPU local agent tasks (Apache 2.0)", "open_source"),
+    ("muse-glimmer*", "Muse Glimmer", "medium", "T2", 115, "Standard local dev & QA (Apache 2.0)", "open_source"),
+    ("muse-glimmer*", "Muse Glimmer", "high", "T2", 115, "Standard implementation (Apache 2.0)", "open_source"),
 ]
+
+# Previous built-in default rows (early 2026) used solely to detect untouched legacy seed tables
+# and upgrade them cleanly without overwriting user-customized matrices.
+_LEGACY_DEFAULT_SIGNATURES: set[tuple[str, str, str, str]] = {
+    ("gemini-4-neon*", "low", "T2", "Fast mode for standard tickets"),
+    ("gemini-4-neon*", "medium", "T3", "Deep implementation & QA"),
+    ("gemini-4-neon*", "high", "T4", "Frontier planning, alignment & hard dev"),
+    ("gemini-4-neon*", "xhigh", "T4", "Maximum reasoning for planning & alignment"),
+    ("gemini-4-neon*", "max", "T4", "Maximum reasoning alias"),
+    ("gemini-*-pro*", "low", "T2", "Standard tasks"),
+    ("gemini-*-pro*", "medium", "T2", "Standard tasks"),
+    ("gemini-*-pro*", "high", "T3", "Deep reasoning jump"),
+    ("gemini-*-pro*", "xhigh", "T4", "Frontier reasoning jump"),
+    ("gemini-*-flash*", "low", "T1", "Fast mechanical edits"),
+    ("gemini-*-flash*", "medium", "T1", "Fast mechanical edits"),
+    ("gemini-*-flash*", "high", "T2", "Standard implementation jump"),
+    ("gemini-*-flash*", "xhigh", "T2", "Standard implementation"),
+    ("claude-opus-4-6*", "low", "T3", "Deep dev even at low effort"),
+    ("claude-opus-4-6*", "medium", "T3", "Deep dev & QA"),
+    ("claude-opus-4-6*", "high", "T4", "Frontier planning & alignment"),
+    ("claude-opus-4-6*", "xhigh", "T4", "Frontier planning & alignment"),
+    ("claude-opus-4-6*", "max", "T4", "Frontier planning & alignment"),
+    ("claude-sonnet-4-6*", "low", "T2", "Standard implementation"),
+    ("claude-sonnet-4-6*", "medium", "T2", "Standard implementation"),
+    ("claude-sonnet-4-6*", "high", "T3", "Deep dev & thorough QA"),
+    ("claude-sonnet-4-6*", "xhigh", "T3", "Deep dev & thorough QA"),
+    ("claude-sonnet-4-6*", "max", "T3", "Deep dev & thorough QA"),
+    ("claude-haiku*", "low", "T1", "Fast chores & edits"),
+    ("claude-haiku*", "medium", "T1", "Fast chores & edits"),
+    ("claude-haiku*", "high", "T2", "Standard single-module tasks"),
+    ("gpt-5.3-codex*", "low", "T2", "Standard coding tasks"),
+    ("gpt-5.3-codex*", "medium", "T2", "Standard coding tasks"),
+    ("gpt-5.3-codex*", "high", "T3", "Deep coding & debugging"),
+    ("gpt-5.3-codex*", "xhigh", "T4", "Frontier planning & alignment jump"),
+    ("gpt-5.3-codex*", "max", "T4", "Frontier planning & alignment"),
+    ("gpt-5*", "low", "T2", "Standard tasks"),
+    ("gpt-5*", "medium", "T3", "Deep tasks"),
+    ("gpt-5*", "high", "T4", "Frontier tasks"),
+    ("gpt-5*", "xhigh", "T4", "Frontier tasks"),
+}
+
+_LEGACY_DEPRECATED_PATTERNS: set[str] = {
+    "gpt-5*",
+    "gpt-5.3-codex*",
+    "claude-opus-4-6*",
+    "claude-sonnet-4-6*",
+    "gemini-*-pro*",
+    "gemini-*-flash*",
+    "claude-haiku*",
+}
 
 DEFAULT_PLAYBOOKS: list[tuple[str, str, str]] = [
     (
@@ -216,6 +364,73 @@ All tickets in this Subplan or Plan have passed QA. Your job is to step back and
 ]
 
 
+def _insert_default_model_mappings(conn: sqlite3.Connection, now: str) -> int:
+    tiers_by_code = {
+        row["code"]: row["id"]
+        for row in conn.execute("SELECT id, code FROM capability_tiers").fetchall()
+    }
+    inserted = 0
+    for pattern, display_name, effort, tier_code, priority, notes, category in DEFAULT_MODEL_MAPPINGS:
+        tier_id = tiers_by_code.get(tier_code)
+        if not tier_id:
+            continue
+        conn.execute(
+            """
+            INSERT INTO model_mappings
+                (id, model_pattern, display_name, effort_level, tier_id, category, notes, priority, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(model_pattern, effort_level) DO UPDATE SET
+                display_name = excluded.display_name,
+                tier_id = excluded.tier_id,
+                category = excluded.category,
+                notes = excluded.notes,
+                priority = excluded.priority,
+                updated_at = excluded.updated_at
+            """,
+            (
+                f"map_{uuid.uuid4().hex[:12]}",
+                pattern,
+                display_name,
+                effort,
+                tier_id,
+                category,
+                notes,
+                priority,
+                now,
+            ),
+        )
+        inserted += 1
+    return inserted
+
+
+def reset_default_model_mappings(conn: sqlite3.Connection, *, replace_all: bool = True) -> int:
+    """Reset or merge built-in default (model, effort) capability mappings."""
+    now = utc_now_iso()
+    if replace_all:
+        conn.execute("DELETE FROM model_mappings")
+    return _insert_default_model_mappings(conn, now)
+
+
+def _is_untouched_legacy_matrix(conn: sqlite3.Connection) -> bool:
+    rows = conn.execute(
+        """
+        SELECT m.model_pattern, m.effort_level, t.code AS tier_code, m.notes
+        FROM model_mappings m
+        JOIN capability_tiers t ON t.id = m.tier_id
+        """
+    ).fetchall()
+    if not rows:
+        return False
+    has_deprecated = False
+    for r in rows:
+        sig = (r["model_pattern"], r["effort_level"], r["tier_code"], r["notes"])
+        if sig not in _LEGACY_DEFAULT_SIGNATURES:
+            return False
+        if r["model_pattern"] in _LEGACY_DEPRECATED_PATTERNS:
+            has_deprecated = True
+    return has_deprecated
+
+
 def ensure_seed_data(conn: sqlite3.Connection) -> None:
     """Idempotently seed default capability tiers, model matrix, and global playbooks."""
     now = utc_now_iso()
@@ -242,31 +457,10 @@ def ensure_seed_data(conn: sqlite3.Connection) -> None:
 
     mapping_count = conn.execute("SELECT COUNT(*) FROM model_mappings").fetchone()[0]
     if mapping_count == 0:
-        tiers_by_code = {
-            row["code"]: row["id"]
-            for row in conn.execute("SELECT id, code FROM capability_tiers").fetchall()
-        }
-        for pattern, display_name, effort, tier_code, priority, notes in DEFAULT_MODEL_MAPPINGS:
-            tier_id = tiers_by_code.get(tier_code)
-            if not tier_id:
-                continue
-            conn.execute(
-                """
-                INSERT INTO model_mappings
-                    (id, model_pattern, display_name, effort_level, tier_id, notes, priority, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    f"map_{uuid.uuid4().hex[:12]}",
-                    pattern,
-                    display_name,
-                    effort,
-                    tier_id,
-                    notes,
-                    priority,
-                    now,
-                ),
-            )
+        _insert_default_model_mappings(conn, now)
+    elif _is_untouched_legacy_matrix(conn):
+        # Seamlessly upgrade untouched early-2026 default mappings to the current lineup
+        reset_default_model_mappings(conn, replace_all=True)
 
     for stage_key, title, content_md in DEFAULT_PLAYBOOKS:
         existing = conn.execute(
