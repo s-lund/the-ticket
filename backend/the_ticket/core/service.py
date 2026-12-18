@@ -1024,9 +1024,21 @@ class TicketHubService:
         with self.db.transaction() as conn:
             row = self._get_project_row(conn, project_ref)
             new_name = name.strip() if name is not None else row["name"]
+            if not new_name:
+                raise ValidationError("Project name cannot be empty.")
             new_desc = description.strip() if description is not None else row["description"]
             new_repo = repo_path.strip() if repo_path is not None else row["repo_path"]
+            if not new_repo:
+                raise ValidationError("Repository path cannot be empty.")
             new_norm = normalize_repo_path(new_repo)
+            existing_path = conn.execute(
+                "SELECT slug FROM projects WHERE repo_path_norm = ? AND id != ?",
+                (new_norm, row["id"]),
+            ).fetchone()
+            if existing_path:
+                raise ConflictError(
+                    f"Repository path '{new_repo}' is already registered under project '{existing_path['slug']}'."
+                )
             cfg_dict = self._project_config(row).model_dump()
             if config_patch:
                 cfg_dict.update({k: v for k, v in config_patch.items() if v is not None})
@@ -1059,6 +1071,16 @@ class TicketHubService:
         with self.db.transaction() as conn:
             row = self._get_project_row(conn, project_ref)
             conn.execute("DELETE FROM projects WHERE id = ?", (row["id"],))
+            self._record_event(
+                conn,
+                project_id=None,
+                entity_type="project",
+                entity_id=row["id"],
+                event_type="project_deleted",
+                actor_type="system",
+                actor_label="Hub",
+                payload={"slug": row["slug"], "name": row["name"]},
+            )
             return {"deleted": True, "id": row["id"], "slug": row["slug"]}
 
     # ------------------------------------------------------------------
@@ -2075,7 +2097,12 @@ class TicketHubService:
             plan = self._get_plan_row(conn, project_row["id"], plan_ref)
             sp_id: str | None = None
             if subplan_ref:
-                sp_id = self._get_subplan_row(conn, project_row["id"], subplan_ref)["id"]
+                sp_row = self._get_subplan_row(conn, project_row["id"], subplan_ref)
+                if sp_row["plan_id"] != plan["id"]:
+                    raise ValidationError(
+                        f"Subplan '{sp_row['key']}' belongs to a different plan, not '{plan['key']}'."
+                    )
+                sp_id = sp_row["id"]
             else:
                 first_sp = conn.execute(
                     "SELECT id FROM subplans WHERE plan_id = ? ORDER BY sort_order ASC LIMIT 1",
@@ -2084,6 +2111,14 @@ class TicketHubService:
                 if first_sp:
                     sp_id = first_sp["id"]
             tier = self._get_tier_row(conn, draft.tier_code)
+            # Resolve preconditions before inserting the ticket so unknown/predicted keys fail cleanly
+            precondition_rows: list[sqlite3.Row] = []
+            seen_pre_ids: set[str] = set()
+            for blocker_ref in draft.all_precondition_refs():
+                b_row = self._get_ticket_row(conn, project_row["id"], blocker_ref)
+                if b_row["id"] not in seen_pre_ids:
+                    seen_pre_ids.add(b_row["id"])
+                    precondition_rows.append(b_row)
             seq = project_row["next_ticket_seq"]
             t_key = f"TKT-{seq}"
             t_id = f"tkt_{uuid.uuid4().hex[:10]}"
@@ -2126,17 +2161,13 @@ class TicketHubService:
                 ),
             )
             self._insert_ticket_criteria(conn, t_id, cleaned_ac)
-            precondition_ids: list[str] = []
             precondition_keys: list[str] = []
-            for blocker_ref in draft.all_precondition_refs():
-                b_row = self._get_ticket_row(conn, project_row["id"], blocker_ref)
-                if b_row["id"] not in precondition_ids:
-                    precondition_ids.append(b_row["id"])
-                    precondition_keys.append(b_row["key"])
-                    conn.execute(
-                        "INSERT INTO ticket_dependencies (ticket_id, blocked_by_ticket_id) VALUES (?, ?)",
-                        (t_id, b_row["id"]),
-                    )
+            for b_row in precondition_rows:
+                precondition_keys.append(b_row["key"])
+                conn.execute(
+                    "INSERT INTO ticket_dependencies (ticket_id, blocked_by_ticket_id) VALUES (?, ?)",
+                    (t_id, b_row["id"]),
+                )
             self._record_event(
                 conn,
                 project_id=project_row["id"],
@@ -3033,6 +3064,16 @@ class TicketHubService:
                     affected_subplan_ids.add(sp["id"])
                 for rkey in submission.reopen_ticket_keys:
                     t_row = self._get_ticket_row(conn, project_row["id"], rkey)
+                    if t_row["plan_id"] != plan["id"]:
+                        raise ValidationError(
+                            f"Cannot reopen ticket '{t_row['key']}' during alignment of '{plan['key']}' "
+                            "because it belongs to a different plan."
+                        )
+                    if entity_type == "subplan" and sp is not None and t_row["subplan_id"] != sp["id"]:
+                        raise ValidationError(
+                            f"Cannot reopen ticket '{t_row['key']}' during subplan '{sp['key']}' alignment "
+                            "because it belongs to a different subplan."
+                        )
                     conn.execute(
                         "UPDATE tickets SET status = ?, rework_count = rework_count + 1, updated_at = ? WHERE id = ?",
                         (TicketStatus.REWORK, now, t_row["id"]),
@@ -3068,7 +3109,12 @@ class TicketHubService:
                     tier = self._get_tier_row(conn, rem.tier_code)
                     rem_sp_id = default_sp_id
                     if rem.subplan_ref:
-                        rem_sp_id = self._get_subplan_row(conn, project_row["id"], rem.subplan_ref)["id"]
+                        rem_sp = self._get_subplan_row(conn, project_row["id"], rem.subplan_ref)
+                        if rem_sp["plan_id"] != plan["id"]:
+                            raise ValidationError(
+                                f"Remediation ticket '{rem.title}' references subplan '{rem_sp['key']}' from a different plan."
+                            )
+                        rem_sp_id = rem_sp["id"]
                     if rem_sp_id:
                         affected_subplan_ids.add(rem_sp_id)
                     t_id = f"tkt_{uuid.uuid4().hex[:10]}"
@@ -3214,16 +3260,27 @@ class TicketHubService:
             if etype == "plan":
                 plan = conn.execute("SELECT status FROM plans WHERE id = ?", (eid,)).fetchone()
                 if plan:
-                    new_st = PlanStatus.NEEDS_PLAN if plan["status"] == PlanStatus.PLANNING else PlanStatus.READY_FOR_ALIGNMENT
+                    new_st = plan["status"]
+                    if plan["status"] == PlanStatus.PLANNING:
+                        new_st = PlanStatus.NEEDS_PLAN
+                    elif plan["status"] == PlanStatus.IN_ALIGNMENT:
+                        new_st = PlanStatus.READY_FOR_ALIGNMENT
                     conn.execute(
                         "UPDATE plans SET status = ?, active_lease_id = NULL, updated_at = ? WHERE id = ?",
                         (new_st, now, eid),
                     )
             elif etype == "subplan":
-                conn.execute(
-                    "UPDATE subplans SET status = ?, active_lease_id = NULL, updated_at = ? WHERE id = ?",
-                    (SubplanStatus.READY_FOR_ALIGNMENT, now, eid),
-                )
+                sp = conn.execute("SELECT status FROM subplans WHERE id = ?", (eid,)).fetchone()
+                if sp:
+                    new_st = (
+                        SubplanStatus.READY_FOR_ALIGNMENT
+                        if sp["status"] == SubplanStatus.IN_ALIGNMENT
+                        else sp["status"]
+                    )
+                    conn.execute(
+                        "UPDATE subplans SET status = ?, active_lease_id = NULL, updated_at = ? WHERE id = ?",
+                        (new_st, now, eid),
+                    )
             elif etype == "ticket":
                 tkt = conn.execute("SELECT status, rework_count FROM tickets WHERE id = ?", (eid,)).fetchone()
                 if tkt:
@@ -3711,8 +3768,21 @@ class TicketHubService:
                     new_tier_id = tier["id"]
                     new_tier_rework = 0
 
-            new_title = title.strip() if title is not None else ticket["title"]
-            new_desc = description_md.strip() if description_md is not None else ticket["description_md"]
+            if title is not None:
+                new_title = title.strip()
+                if not new_title:
+                    raise ValidationError("Ticket title cannot be empty.")
+                if new_title != ticket["title"]:
+                    changes["title"] = {"from": ticket["title"], "to": new_title}
+            else:
+                new_title = ticket["title"]
+
+            if description_md is not None:
+                new_desc = description_md.strip()
+                if new_desc != ticket["description_md"]:
+                    changes["description_md"] = True
+            else:
+                new_desc = ticket["description_md"]
             new_lease_id: str | None = ticket["active_lease_id"]
             if "status" in changes:
                 if new_status in (TicketStatus.IN_DEV, TicketStatus.IN_QA):

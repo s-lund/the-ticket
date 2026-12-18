@@ -22,6 +22,7 @@ from the_ticket.core.models import (
     AlignmentSubmissionInput,
     CriterionCheckInput,
     DevSubmissionInput,
+    NotFoundError,
     PlanGateOverrides,
     PlanSubmissionInput,
     ProjectConfig,
@@ -460,11 +461,15 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             while True:
                 if await request.is_disconnected():
                     break
-                if lease_check_ticks == 0:
-                    await asyncio.to_thread(service.expire_stale_leases_if_due, project_ref)
-                lease_check_ticks = (lease_check_ticks + 1) % 12  # ~4.8s
+                try:
+                    if lease_check_ticks == 0:
+                        await asyncio.to_thread(service.expire_stale_leases_if_due, project_ref)
+                    lease_check_ticks = (lease_check_ticks + 1) % 12  # ~4.8s
 
-                new_events = await asyncio.to_thread(service.list_events_since, last_seq, project_ref)
+                    new_events = await asyncio.to_thread(service.list_events_since, last_seq, project_ref)
+                except NotFoundError:
+                    yield f"event: project_deleted\ndata: {json.dumps({'project_ref': project_ref})}\n\n"
+                    break
                 if new_events:
                     last_seq = new_events[-1]["seq"]
                     payload = json.dumps({"seq": last_seq, "events": new_events}, ensure_ascii=False)
