@@ -1,0 +1,188 @@
+"""FastAPI REST API tests."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from the_ticket.api.app import create_app
+
+
+def test_api_projects_plans_matrix_and_playbooks(tmp_path: Path) -> None:
+    db = tmp_path / "api.db"
+    repo = tmp_path / "web-repo"
+    repo.mkdir()
+    app = create_app(db_path=db)
+    client = TestClient(app)
+
+    assert client.get("/api/health").status_code == 200
+
+    # Create project
+    p_res = client.post("/api/projects", json={"name": "Web Repo", "repo_path": str(repo)})
+    assert p_res.status_code == 201
+    slug = p_res.json()["slug"]
+
+    # Create plan
+    pl_res = client.post(
+        f"/api/projects/{slug}/plans",
+        json={"title": "Onboarding Flow", "raw_request": "Build welcome wizard"},
+    )
+    assert pl_res.status_code == 201
+    assert pl_res.json()["key"] == "PLN-1"
+
+    # Toggle gates
+    gate_res = client.patch(
+        f"/api/projects/{slug}/plans/PLN-1/gates",
+        json={"require_plan_approval": True},
+    )
+    assert gate_res.status_code == 200
+    assert gate_res.json()["effective_gates"]["require_plan_approval"] is True
+
+    # Fetch board
+    board = client.get(f"/api/projects/{slug}/board")
+    assert board.status_code == 200
+    assert len(board.json()["plans"]) == 1
+    assert len(board.json()["tiers"]) == 4
+
+    # Update matrix cell
+    mat_res = client.put(
+        "/api/matrix",
+        json={
+            "model_pattern": "qwen-3-coder*",
+            "display_name": "Qwen 3 Coder",
+            "effort_level": "xhigh",
+            "tier_code": "T3",
+            "notes": "Local strong coder",
+        },
+    )
+    assert mat_res.status_code == 200
+    assert mat_res.json()["tier_code"] == "T3"
+
+    # Playbooks & harness setup
+    pbs = client.get("/api/playbooks")
+    assert pbs.status_code == 200
+    assert len(pbs.json()) >= 5
+
+    setup = client.get("/api/setup/harnesses")
+    assert setup.status_code == 200
+    assert {h["id"] for h in setup.json()} == {"antigravity", "claude-code", "codex", "cursor", "opencode"}
+
+
+def test_api_preconditions_and_acceptance_criteria_endpoints(tmp_path: Path) -> None:
+    db = tmp_path / "api-precond.db"
+    repo = tmp_path / "api-repo"
+    repo.mkdir()
+    app = create_app(db_path=db)
+    client = TestClient(app)
+
+    slug = client.post("/api/projects", json={"name": "API Repo", "repo_path": str(repo)}).json()["slug"]
+    plan_key = client.post(
+        f"/api/projects/{slug}/plans",
+        json={"title": "API Plan", "raw_request": "Test preconditions & criteria via REST"},
+    ).json()["key"]
+
+    # Create TKT-1 with 2 acceptance criteria
+    t1_res = client.post(
+        f"/api/projects/{slug}/tickets",
+        json={
+            "plan_ref": plan_key,
+            "draft": {
+                "title": "Database schema",
+                "acceptance_criteria": ["Table created", "Index added"],
+                "tier_code": "T2",
+            },
+        },
+    )
+    assert t1_res.status_code == 201
+    t1 = t1_res.json()
+    assert t1["acceptance_criteria_total"] == 2
+    assert t1["acceptance_criteria_checked"] == 0
+
+    # Create TKT-2 with TKT-1 as precondition
+    t2_res = client.post(
+        f"/api/projects/{slug}/tickets",
+        json={
+            "plan_ref": plan_key,
+            "draft": {
+                "title": "REST endpoints",
+                "acceptance_criteria": ["GET works"],
+                "precondition_refs": [t1["key"]],
+                "tier_code": "T2",
+            },
+        },
+    )
+    assert t2_res.status_code == 201
+    t2 = t2_res.json()
+    assert t2["is_blocked"] is True
+    assert t2["preconditions"][0]["key"] == t1["key"]
+
+    # Cannot move TKT-2 to in_dev while TKT-1 is unfinished (409)
+    blocked = client.patch(f"/api/projects/{slug}/tickets/{t2['key']}", json={"status": "in_dev"})
+    assert blocked.status_code == 409
+
+    # Circular precondition TKT-1 -> TKT-2 rejected (422)
+    cycle = client.put(
+        f"/api/projects/{slug}/tickets/{t1['key']}/preconditions",
+        json={"precondition_refs": [t2["key"]]},
+    )
+    assert cycle.status_code == 422
+
+    # Cannot mark TKT-1 done with unchecked acceptance criteria (422)
+    unchecked_done = client.patch(f"/api/projects/{slug}/tickets/{t1['key']}", json={"status": "done"})
+    assert unchecked_done.status_code == 422
+
+    # Add a 3rd criterion, then delete it, check off both remaining criteria with proof notes
+    add_c = client.post(
+        f"/api/projects/{slug}/tickets/{t1['key']}/criteria",
+        json={"text": "Temporary criterion"},
+    )
+    assert add_c.status_code == 201
+    temp_id = add_c.json()["criterion"]["id"]
+    del_c = client.delete(f"/api/projects/{slug}/tickets/{t1['key']}/criteria/{temp_id}")
+    assert del_c.status_code == 200
+
+    for crit in t1["acceptance_criteria"]:
+        chk = client.patch(
+            f"/api/projects/{slug}/tickets/{t1['key']}/criteria/{crit['id']}",
+            json={"checked": True, "evidence_note": f"Verified {crit['text']}"},
+        )
+        assert chk.status_code == 200
+
+    # Now TKT-1 can finish (done), which unblocks TKT-2 so dev can start!
+    done_t1 = client.patch(f"/api/projects/{slug}/tickets/{t1['key']}", json={"status": "done"})
+    assert done_t1.status_code == 200
+    assert done_t1.json()["status"] == "done"
+
+    start_t2 = client.patch(f"/api/projects/{slug}/tickets/{t2['key']}", json={"status": "in_dev"})
+    assert start_t2.status_code == 200
+    assert start_t2.json()["status"] == "in_dev"
+    assert start_t2.json()["preconditions"][0]["satisfied"] is True
+    # Moving to in_dev automatically creates a manual work lock so parallel models won't pick it up
+    assert start_t2.json()["is_being_worked_on"] is True
+    assert start_t2.json()["active_lease"]["manual_lock"] is True
+
+    # Explicit stop-work unlocks TKT-2, then start-work locks it with a custom worker & branch
+    stop_res = client.post(
+        f"/api/projects/{slug}/tickets/{t2['key']}/stop-work",
+        json={"reason": "switching_worker"},
+    )
+    assert stop_res.status_code == 200
+    assert stop_res.json()["ticket"]["status"] == "ready"
+    assert stop_res.json()["ticket"]["is_being_worked_on"] is False
+
+    lock_res = client.post(
+        f"/api/projects/{slug}/tickets/{t2['key']}/start-work",
+        json={"worker_label": "Claude Opus", "branch_or_worktree": "feat/rest", "manual_lock": True},
+    )
+    assert lock_res.status_code == 200
+    assert lock_res.json()["ticket"]["status"] == "in_dev"
+    assert lock_res.json()["ticket"]["worked_on_by"] == "Claude Opus"
+    assert lock_res.json()["lease"]["branch_or_worktree"] == "feat/rest"
+
+    # Second concurrent start-work attempt is rejected (409)
+    dup_lock = client.post(
+        f"/api/projects/{slug}/tickets/{t2['key']}/start-work",
+        json={"worker_label": "Codex"},
+    )
+    assert dup_lock.status_code == 409

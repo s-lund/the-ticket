@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "the-ticket"
+version = "0.1.0"
+description = "Agent-first local ticketing hub with Trello-like human visibility, (model, thinking_effort) capability tiers, and self-teaching MCP/CLI workflows."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "typer>=0.12.5",
+    "rich>=13.9.0",
+    "mcp>=1.2.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "httpx>=0.27.2",
+]
+
+[project.scripts]
+ticket = "the_ticket.cli.main:app"
+the-ticket-mcp = "the_ticket.mcp_server.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["backend/the_ticket"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["backend"]
