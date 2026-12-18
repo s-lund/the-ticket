@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Literal
 
@@ -139,7 +140,15 @@ def _frontend_dist_dir() -> Path:
 
 
 def create_app(db_path: str | Path | None = None) -> FastAPI:
-    app = FastAPI(title="the-ticket Hub API", version="0.1.0")
+    resolved_db = db_path or os.environ.get("THE_TICKET_DB")
+    service = TicketHubService(Database(resolved_db) if resolved_db else None)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        yield
+        service.db.checkpoint()
+
+    app = FastAPI(title="the-ticket Hub API", version="0.1.0", lifespan=lifespan)
 
     app.add_middleware(
         CORSMiddleware,
@@ -154,8 +163,6 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         allow_headers=["*"],
     )
 
-    resolved_db = db_path or os.environ.get("THE_TICKET_DB")
-    service = TicketHubService(Database(resolved_db) if resolved_db else None)
     app.state.service = service
 
     @app.exception_handler(TicketHubError)

@@ -186,3 +186,69 @@ def test_api_preconditions_and_acceptance_criteria_endpoints(tmp_path: Path) -> 
         json={"worker_label": "Codex"},
     )
     assert dup_lock.status_code == 409
+
+
+def test_data_persists_across_server_shutdown_and_restart(tmp_path: Path) -> None:
+    db = tmp_path / "persistent.db"
+    repo = tmp_path / "persisted-repo"
+    repo.mkdir()
+
+    # First server lifecycle: create project, plan, ticket, criterion check, comment, matrix entry
+    with TestClient(create_app(db_path=db)) as client1:
+        proj = client1.post("/api/projects", json={"name": "Persisted App", "repo_path": str(repo)}).json()
+        slug = proj["slug"]
+        plan = client1.post(
+            f"/api/projects/{slug}/plans",
+            json={"title": "Persistent Plan", "raw_request": "Must survive server restart"},
+        ).json()
+        tkt = client1.post(
+            f"/api/projects/{slug}/tickets",
+            json={
+                "plan_ref": plan["key"],
+                "draft": {
+                    "title": "Survives restart",
+                    "description_md": "Verify SQLite durability",
+                    "acceptance_criteria": ["Persists after shutdown"],
+                    "tier_code": "T3",
+                },
+            },
+        ).json()
+        crit_id = tkt["acceptance_criteria"][0]["id"]
+        client1.patch(
+            f"/api/projects/{slug}/tickets/{tkt['key']}/criteria/{crit_id}",
+            json={"checked": True, "evidence_note": "Checked before shutdown"},
+        )
+        client1.post(
+            f"/api/projects/{slug}/comments",
+            json={"entity_type": "ticket", "entity_ref": tkt["key"], "body_md": "Still here after restart"},
+        )
+        client1.put(
+            "/api/matrix",
+            json={
+                "model_pattern": "custom-local*",
+                "display_name": "Custom Local",
+                "effort_level": "high",
+                "tier_code": "T3",
+            },
+        )
+
+    # Second completely fresh server lifecycle reading the same DB file on disk
+    with TestClient(create_app(db_path=db)) as client2:
+        projects = client2.get("/api/projects").json()
+        assert len(projects) == 1
+        assert projects[0]["slug"] == slug
+
+        board = client2.get(f"/api/projects/{slug}/board").json()
+        assert len(board["plans"]) == 1
+        assert board["plans"][0]["title"] == "Persistent Plan"
+        assert len(board["tickets"]) == 1
+        assert board["tickets"][0]["key"] == tkt["key"]
+        assert board["tickets"][0]["tier"]["code"] == "T3"
+        assert board["tickets"][0]["acceptance_criteria_checked"] == 1
+
+        detail = client2.get(f"/api/projects/{slug}/tickets/{tkt['key']}").json()
+        assert detail["comments"][0]["body_md"] == "Still here after restart"
+        assert detail["ticket"]["acceptance_criteria"][0]["evidence_note"] == "Checked before shutdown"
+
+        matrix = client2.get("/api/matrix").json()
+        assert any(m["model_pattern"] == "custom-local*" and m["tier_code"] == "T3" for m in matrix)
