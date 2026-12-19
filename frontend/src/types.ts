@@ -90,6 +90,9 @@ export interface Ticket {
   plan_id: string;
   plan_key: string | null;
   plan_title: string | null;
+  milestone_id: string | null;
+  milestone_key: string | null;
+  milestone_title: string | null;
   subplan_id: string | null;
   subplan_key: string | null;
   subplan_title: string | null;
@@ -190,8 +193,39 @@ export interface Plan {
   updated_at: string;
 }
 
+export interface Milestone {
+  id: string;
+  project_id: string;
+  key: string;
+  title: string;
+  description_md: string;
+  target_date: string | null;
+  sort_order: number;
+  status: "planned" | "in_progress" | "done";
+  ticket_keys: string[];
+  ticket_total: number;
+  ticket_done: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectPlan {
+  project_id: string;
+  title: string;
+  overview_md: string;
+  goals: string[];
+  milestones: Milestone[];
+  milestone_done: number;
+  ticket_total: number;
+  ticket_done: number;
+  unassigned_ticket_keys: string[];
+  created_at: string | null;
+  updated_at: string | null;
+}
+
 export interface BoardData {
   project: Project;
+  project_plan: ProjectPlan;
   plans: Plan[];
   tickets: Ticket[];
   tiers: CapabilityTier[];

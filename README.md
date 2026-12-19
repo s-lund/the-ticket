@@ -22,6 +22,17 @@ uv run ticket serve
 
 Then open **http://127.0.0.1:4242** in your browser, register a project repository, and copy a 1–2 line handover prompt (or optional local MCP snippet) from **Playbooks & Connect** (or run `uv run ticket setup all`).
 
+## Project plans and milestones
+
+Open **Roadmap** to edit the project or product plan, order milestones (work packages), and
+group new or existing tickets across execution plans. The **Plans** tab still manages individual
+requests, their subplans and approvals. Use the milestone filter on the board to focus on a delivery.
+
+The [roadmap API walkthrough](backend/the_ticket/core/roadmap.md) covers setup, assignment, moves,
+progress and removal. With the hub running, open [interactive API docs](http://127.0.0.1:4242/docs)
+or [the live guide](http://127.0.0.1:4242/guides/roadmap.md?format=text). For a Markdown guide
+with your own project URLs, request `GET /guides/roadmap.md?project=your-slug`.
+
 ## URL-Only Model Handover Guides (Local & Remote)
 
 The hub serves two role-specific Markdown guides directly over HTTP with zero hardcoded local paths — the hub dynamically interpolates its own base URL (`http://127.0.0.1:4242` locally, or whatever LAN IP / Tailscale / reverse-proxy domain it is reached on from another machine):

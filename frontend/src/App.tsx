@@ -7,6 +7,7 @@ import {
   GitBranch,
   Kanban,
   Layers,
+  Map,
   Moon,
   Plus,
   Sun,
@@ -21,8 +22,9 @@ import { DependencyGraphView } from "./views/DependencyGraphView";
 import { MatrixView } from "./views/MatrixView";
 import { PlansView } from "./views/PlansView";
 import { PlaybooksConnectView } from "./views/PlaybooksConnectView";
+import { RoadmapView } from "./views/RoadmapView";
 
-type TabId = "board" | "graph" | "plans" | "matrix" | "playbooks";
+type TabId = "board" | "graph" | "plans" | "roadmap" | "matrix" | "playbooks";
 
 interface SseEventItem {
   seq?: number;
@@ -61,6 +63,11 @@ function formatLiveEventSummary(ev: SseEventItem, currentBoard: BoardData | null
     lease_released: "Lease released",
     comment_added: "Comment added",
     plan_created: "Plan created",
+    project_plan_updated: "Project plan updated",
+    milestone_created: "Milestone created",
+    milestone_updated: "Milestone updated",
+    milestone_deleted: "Milestone deleted",
+    ticket_milestone_changed: "Milestone changed",
     planning_claimed: "Planning claimed",
     plan_submitted: "Plan submitted",
     plan_gates_updated: "Plan gates updated",
@@ -109,7 +116,7 @@ export default function App() {
   const [projectMenuOpen, setProjectMenuOpen] = useState(false);
   const [showNewProject, setShowNewProject] = useState(false);
   const [showNewPlan, setShowNewPlan] = useState(false);
-  const [ticketModalPlan, setTicketModalPlan] = useState<Plan | null>(null);
+  const [ticketModal, setTicketModal] = useState<{ plan: Plan; milestoneKey?: string } | null>(null);
   const [selectedTicketKey, setSelectedTicketKey] = useState<string | null>(null);
   const [focusGraphTicketKey, setFocusGraphTicketKey] = useState<string | null>(null);
 
@@ -316,7 +323,7 @@ export default function App() {
   return (
     <div className="h-screen flex flex-col bg-[#f4f6f9] dark:bg-[#0b1120] text-slate-900 dark:text-slate-100 overflow-hidden">
       {/* Top Navigation Shell */}
-      <header className="h-14 shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200/90 dark:border-slate-800 px-4 flex items-center justify-between gap-3 z-30">
+      <header className="min-h-14 shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200/90 dark:border-slate-800 px-4 py-2 flex flex-wrap items-center justify-between gap-2 z-30">
         {/* Left: Brand + Project Switcher */}
         <div className="flex items-center gap-3 min-w-0">
           <div className="flex items-center gap-2 shrink-0">
@@ -406,11 +413,12 @@ export default function App() {
         </div>
 
         {/* Center: View Tabs */}
-        <nav className="flex items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1">
+        <nav className="order-last w-full sm:order-none sm:w-auto flex justify-around items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1">
           {(
             [
               { id: "board", label: "Board", icon: Kanban },
               { id: "graph", label: "Dependencies", icon: GitBranch },
+              { id: "roadmap", label: "Roadmap", icon: Map },
               { id: "plans", label: "Plans", icon: Layers },
               {
                 id: "matrix",
@@ -423,15 +431,18 @@ export default function App() {
           ).map((item) => (
             <button
               key={item.id}
+              title={item.label}
+              aria-label={item.label}
+              aria-pressed={tab === item.id}
               onClick={() => setTab(item.id)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2 xl:px-3 py-1.5 text-xs font-semibold transition-all ${
                 tab === item.id
                   ? "bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-300 shadow-2xs"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
               }`}
             >
               <item.icon className="h-3.5 w-3.5" />
-              <span className="hidden md:inline">{item.label}</span>
+              <span className="hidden lg:inline">{item.label}</span>
               {"badge" in item && item.badge > 0 && (
                 <span className="rounded-full bg-amber-500 text-white text-[10px] font-bold px-1.5 py-0.2 leading-tight">
                   {item.badge}
@@ -446,7 +457,7 @@ export default function App() {
           {liveActivity && (
             <div
               data-testid="live-activity-pill"
-              className="hidden lg:inline-flex items-center gap-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 max-w-[230px]"
+              className="hidden xl:inline-flex items-center gap-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 max-w-36 2xl:max-w-[230px]"
             >
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
               <span className="truncate">{liveActivity.text}</span>
@@ -506,12 +517,20 @@ export default function App() {
           </div>
         ) : tab === "board" ? (
           <BoardView
+            key={board.project.id}
             board={board}
             onSelectTicket={(key) => setSelectedTicketKey(key)}
             onNewPlan={() => setShowNewPlan(true)}
-            onAddTicketForPlan={(plan) => setTicketModalPlan(plan)}
+            onAddTicketForPlan={(plan, milestoneKey) => setTicketModal({ plan, milestoneKey })}
             onRefresh={refreshAll}
             recentlyUpdatedIds={recentlyUpdatedIds}
+          />
+        ) : tab === "roadmap" ? (
+          <RoadmapView
+            key={board.project.id}
+            board={board}
+            onSelectTicket={setSelectedTicketKey}
+            onRefresh={refreshAll}
           />
         ) : tab === "graph" ? (
           <DependencyGraphView
@@ -527,7 +546,7 @@ export default function App() {
             board={board}
             onSelectTicket={(key) => setSelectedTicketKey(key)}
             onNewPlan={() => setShowNewPlan(true)}
-            onAddTicketForPlan={(plan) => setTicketModalPlan(plan)}
+            onAddTicketForPlan={(plan) => setTicketModal({ plan })}
             onRefresh={refreshAll}
           />
         )}
@@ -550,13 +569,15 @@ export default function App() {
           onCreated={refreshAll}
         />
       )}
-      {ticketModalPlan && activeProject && board && (
+      {ticketModal && activeProject && board && (
         <NewTicketModal
           projectSlug={activeProject.slug}
-          plan={ticketModalPlan}
+          plan={ticketModal.plan}
+          initialMilestoneKey={ticketModal.milestoneKey}
+          milestones={board.project_plan.milestones}
           tiers={board.tiers}
           allTickets={board.tickets}
-          onClose={() => setTicketModalPlan(null)}
+          onClose={() => setTicketModal(null)}
           onCreated={refreshAll}
         />
       )}
@@ -564,6 +585,7 @@ export default function App() {
         <CardDrawer
           projectSlug={activeProject.slug}
           ticketKey={selectedTicketKey}
+          milestones={board.project_plan.milestones}
           tiers={board.tiers}
           allTickets={board.tickets}
           onSelectTicket={(key) => setSelectedTicketKey(key)}

@@ -23,9 +23,34 @@ CREATE TABLE IF NOT EXISTS projects (
     next_plan_seq INTEGER NOT NULL DEFAULT 1,
     next_subplan_seq INTEGER NOT NULL DEFAULT 1,
     next_ticket_seq INTEGER NOT NULL DEFAULT 1,
+    next_milestone_seq INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS project_plans (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    overview_md TEXT NOT NULL DEFAULT '',
+    goals_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS milestones (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    title TEXT NOT NULL,
+    description_md TEXT NOT NULL DEFAULT '',
+    target_date TEXT,
+    sort_order INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(project_id, key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_milestones_project ON milestones(project_id, sort_order, created_at);
 
 CREATE TABLE IF NOT EXISTS capability_tiers (
     id TEXT PRIMARY KEY,
@@ -126,6 +151,7 @@ CREATE TABLE IF NOT EXISTS tickets (
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
     subplan_id TEXT REFERENCES subplans(id) ON DELETE SET NULL,
+    milestone_id TEXT REFERENCES milestones(id) ON DELETE SET NULL,
     key TEXT NOT NULL,
     title TEXT NOT NULL,
     description_md TEXT NOT NULL DEFAULT '',
@@ -277,11 +303,26 @@ class Database:
         conn = self.connect()
         try:
             conn.executescript(SCHEMA_SQL)
+            self._migrate_roadmap(conn)
             self._migrate_leases(conn)
             self._migrate_model_mappings(conn)
             self._migrate_acceptance_criteria(conn)
         finally:
             conn.close()
+
+    def _migrate_roadmap(self, conn: sqlite3.Connection) -> None:
+        """Existing tickets stay unassigned. Serialize concurrent first opens of an older hub."""
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if not any(r["name"] == "next_milestone_seq" for r in conn.execute("PRAGMA table_info(projects)")):
+                conn.execute("ALTER TABLE projects ADD COLUMN next_milestone_seq INTEGER NOT NULL DEFAULT 1")
+            if not any(r["name"] == "milestone_id" for r in conn.execute("PRAGMA table_info(tickets)")):
+                conn.execute("ALTER TABLE tickets ADD COLUMN milestone_id TEXT REFERENCES milestones(id) ON DELETE SET NULL")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tickets_milestone ON tickets(milestone_id)")
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
 
     def _migrate_leases(self, conn: sqlite3.Connection) -> None:
         """Add worker_label and manual_lock columns to leases for existing DBs."""

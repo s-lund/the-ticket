@@ -31,7 +31,7 @@ export function BoardView({
   board: BoardData;
   onSelectTicket: (ticketKey: string) => void;
   onNewPlan: () => void;
-  onAddTicketForPlan?: (plan: Plan) => void;
+  onAddTicketForPlan?: (plan: Plan, milestoneKey?: string) => void;
   onRefresh: () => void;
   recentlyUpdatedIds?: Record<string, number>;
 }) {
@@ -39,6 +39,9 @@ export function BoardView({
   const [filterPlanId, setFilterPlanId] = useState<string | null>(null);
   const [filterSubplanId, setFilterSubplanId] = useState<string | null>(null);
   const [filterTier, setFilterTier] = useState<string>("ALL");
+  const [milestoneId, setMilestoneId] = useState("");
+  const milestones = board.project_plan.milestones;
+  const filterMilestone = milestoneId === "unassigned" || milestones.some((m) => m.id === milestoneId) ? milestoneId : "";
   const [search, setSearch] = useState("");
   const [draggedKey, setDraggedKey] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
@@ -50,13 +53,14 @@ export function BoardView({
     return board.tickets.filter((t) => {
       if (filterPlanId && t.plan_id !== filterPlanId) return false;
       if (filterSubplanId && t.subplan_id !== filterSubplanId) return false;
+      if (filterMilestone && (t.milestone_id || "unassigned") !== filterMilestone) return false;
       if (filterTier !== "ALL" && t.tier.code !== filterTier) return false;
       if (q && !`${t.key} ${t.title} ${t.subplan_title || ""} ${t.plan_title || ""}`.toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-  }, [board.tickets, filterPlanId, filterSubplanId, filterTier, search]);
+  }, [board.tickets, filterPlanId, filterSubplanId, filterMilestone, filterTier, search]);
 
   const planningPlans = useMemo(
     () =>
@@ -190,6 +194,18 @@ export function BoardView({
 
           {/* Compact Filter Toolbar */}
           <div className="flex items-center gap-2 flex-wrap">
+            {milestones.length > 0 && (
+              <select
+                aria-label="Filter tickets by milestone"
+                value={filterMilestone}
+                onChange={(e) => setMilestoneId(e.target.value)}
+                className="max-w-48 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs"
+              >
+                <option value="">All milestones</option>
+                <option value="unassigned">Unassigned</option>
+                {milestones.map((m) => <option key={m.id} value={m.id}>{m.key} · {m.title}</option>)}
+              </select>
+            )}
             {activeFilterLabel && (
               <button
                 onClick={() => {
@@ -434,7 +450,7 @@ export function BoardView({
             headerAction={
               quickAddPlan && onAddTicketForPlan ? (
                 <button
-                  onClick={() => onAddTicketForPlan(quickAddPlan)}
+                  onClick={() => onAddTicketForPlan(quickAddPlan, milestones.find((m) => m.id === filterMilestone)?.key)}
                   title={`Add ticket to ${quickAddPlan.key}`}
                   aria-label="Add ticket"
                   className="rounded-lg p-1 text-slate-500 hover:bg-white dark:hover:bg-slate-800 hover:text-indigo-600 transition-colors"
@@ -758,6 +774,11 @@ function TicketCard({
             {ticket.subplan_key && (
               <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500 truncate">
                 · {ticket.subplan_key}
+              </span>
+            )}
+            {ticket.milestone_key && (
+              <span className="text-[10px] font-semibold text-indigo-500 shrink-0" title={ticket.milestone_title || ""}>
+                {ticket.milestone_key}
               </span>
             )}
           </div>

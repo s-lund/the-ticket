@@ -3,10 +3,12 @@ import type {
   BoardData,
   CapabilityTier,
   HarnessSnippet,
+  Milestone,
   ModelMapping,
   Plan,
   Playbook,
   Project,
+  ProjectPlan,
   Ticket,
   TicketDetail,
   UnmappedSighting,
@@ -21,7 +23,7 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
     let msg = `Request failed (${res.status})`;
     try {
       const err = await res.json();
-      msg = err.message || err.detail || msg;
+      msg = err.message || (Array.isArray(err.detail) ? err.detail.map((e: { msg: string }) => e.msg).join(". ") : err.detail) || msg;
     } catch {
       // ignore json parse failure
     }
@@ -29,6 +31,11 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
   }
   return res.json() as Promise<T>;
 }
+
+type MilestoneDraft = Pick<Milestone, "title" | "description_md" | "target_date"> & {
+  sort_order?: number;
+  ticket_refs?: string[];
+};
 
 export const api = {
   listProjects: () => req<Project[]>("/api/projects"),
@@ -41,6 +48,21 @@ export const api = {
     }),
 
   getBoard: (slug: string) => req<BoardData>(`/api/projects/${encodeURIComponent(slug)}/board`),
+
+  putProjectPlan: (slug: string, body: Pick<ProjectPlan, "title" | "overview_md" | "goals">) =>
+    req<ProjectPlan>(`/api/projects/${encodeURIComponent(slug)}/project-plan`, {
+      method: "PUT", body: JSON.stringify(body),
+    }),
+
+  saveMilestone: (slug: string, key: string | undefined, body: MilestoneDraft) =>
+    req<Milestone>(`/api/projects/${encodeURIComponent(slug)}/milestones${key ? "/" + encodeURIComponent(key) : ""}`, {
+      method: key ? "PATCH" : "POST", body: JSON.stringify(body),
+    }),
+
+  deleteMilestone: (slug: string, key: string) =>
+    req<{ deleted: boolean }>(`/api/projects/${encodeURIComponent(slug)}/milestones/${encodeURIComponent(key)}`, {
+      method: "DELETE",
+    }),
 
   createPlan: (
     slug: string,
@@ -84,6 +106,7 @@ export const api = {
       plan_ref: string;
       subplan_ref?: string | null;
       draft: {
+        milestone_ref?: string | null;
         title: string;
         description_md: string;
         acceptance_criteria: string[];
@@ -108,6 +131,7 @@ export const api = {
     slug: string,
     ticketKey: string,
     body: {
+      milestone_ref?: string | null;
       status?: string;
       tier_code?: string;
       title?: string;

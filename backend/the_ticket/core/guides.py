@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
+from urllib.parse import quote
+
+
+def render_roadmap_guide(hub_url: str, project_slug: str | None = None) -> str:
+    guide = Path(__file__).with_name("roadmap.md").read_text(encoding="utf-8")
+    slug = quote((project_slug or "").strip(), safe="") or "<project_slug>"
+    return guide.replace("<hub-url>", hub_url.rstrip("/")).replace("<project_slug>", slug)
 
 
 def _format_tiers_table(tiers: list[dict[str, Any]] | None) -> str:
@@ -72,6 +80,10 @@ def render_seeding_guide(
 ---
 
 ## Step 2 — Check Existing Board & Confirm Your Planning Tier
+
+Check `GET {base}/api/projects/{slug}/project-plan` for the product goals and ordered milestones.
+When planning for a work package, use its key as `milestone_ref` on each relevant ticket in the submission.
+The project plan spans execution Plans. See `{base}/guides/roadmap.md` for creating milestones and grouping existing work.
 
 1. Inspect the current board so you avoid duplicating plans and can link preconditions to any existing ticket keys (e.g. `TKT-3`):
    - **HTTP:** `GET {base}/api/projects/{slug}/board`
@@ -274,6 +286,10 @@ def render_worker_guide(
 ---
 
 ## Step 2 — Prime & Inspect Eligible Work
+
+Tickets may include `milestone_key` and `milestone_title`. Read `GET {base}/api/projects/{slug}/project-plan`
+for product goals and work package progress. Milestones do not change eligibility or the claim rules.
+See `{base}/guides/roadmap.md` for details.
 
 Call `prime` with your `(model, effort)` (or `"tier_override": "T2"` if explicitly assigned a tier):
 

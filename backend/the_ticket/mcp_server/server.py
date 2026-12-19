@@ -13,8 +13,11 @@ from the_ticket.core.models import (
     AlignmentSubmissionInput,
     CriterionCheckInput,
     DevSubmissionInput,
+    MilestoneCreate,
+    MilestoneUpdate,
     PlanGateOverrides,
     PlanSubmissionInput,
+    ProjectPlanInput,
     QaSubmissionInput,
     SubplanDraftInput,
     TicketDraftInput,
@@ -91,6 +94,40 @@ def create_mcp_server(db_path: str | None = None) -> MCPServer:
         )
 
     @mcp.tool()
+    def ticket_get_project_plan(project: str) -> str:
+        """Read a project roadmap by slug or ID, including ordered milestones, ticket keys and progress."""
+        return _run(lambda: _service().get_project_plan(project))
+
+    @mcp.tool()
+    def ticket_put_project_plan(project: str, plan: ProjectPlanInput) -> str:
+        """Replace the roadmap title, overview_md and goals. Keeps all milestones and execution plans."""
+        return _run(lambda: _service().put_project_plan(project, plan, actor_type="agent", actor_label="Agent (MCP)"))
+
+    @mcp.tool()
+    def ticket_create_milestone(project: str, draft: MilestoneCreate) -> str:
+        """Create a work package. Optional ticket_refs move existing tickets here. Use its key as milestone_ref on new drafts."""
+        return _run(lambda: _service().create_milestone(project, draft, actor_type="agent", actor_label="Agent (MCP)"))
+
+    @mcp.tool()
+    def ticket_get_milestone(project: str, milestone_key: str) -> str:
+        """Read a milestone by key or ID, including member ticket keys and progress."""
+        return _run(lambda: _service().get_milestone(project, milestone_key))
+
+    @mcp.tool()
+    def ticket_update_milestone(project: str, milestone_key: str, changes: MilestoneUpdate) -> str:
+        """Edit supplied fields only. ticket_refs replaces the full membership. Omit it to preserve tickets."""
+        return _run(lambda: _service().update_milestone(
+            project, milestone_key, changes, actor_type="agent", actor_label="Agent (MCP)",
+        ))
+
+    @mcp.tool()
+    def ticket_delete_milestone(project: str, milestone_key: str) -> str:
+        """Remove a work package, leaving its tickets intact and unassigned."""
+        return _run(lambda: _service().delete_milestone(
+            project, milestone_key, actor_type="agent", actor_label="Agent (MCP)",
+        ))
+
+    @mcp.tool()
     def ticket_create_plan(
         title: str,
         raw_request: str = "",
@@ -154,7 +191,7 @@ def create_mcp_server(db_path: str | None = None) -> MCPServer:
         tier_override: str | None = None,
         session_id: str | None = None,
     ) -> str:
-        """Submit the structured Plan, independent Subplans, and atomic tiered Dev Tickets (each with acceptance_criteria and optional precondition_refs)."""
+        """Submit the execution Plan, Subplans and tiered Tickets with acceptance_criteria, optional milestone_ref and precondition_refs."""
         return _run(
             lambda: _service().submit_plan(
                 plan_ref=plan_key,
@@ -182,6 +219,7 @@ def create_mcp_server(db_path: str | None = None) -> MCPServer:
         acceptance_criteria: list[str],
         description_md: str = "",
         subplan_key: str | None = None,
+        milestone_ref: str | None = None,
         precondition_refs: list[str] | None = None,
         file_hints: list[str] | None = None,
         tier_code: str = "T2",
@@ -198,6 +236,7 @@ def create_mcp_server(db_path: str | None = None) -> MCPServer:
                 subplan_ref=subplan_key,
                 draft=TicketDraftInput(
                     title=title,
+                    milestone_ref=milestone_ref,
                     description_md=description_md,
                     acceptance_criteria=acceptance_criteria,
                     file_hints=file_hints or [],

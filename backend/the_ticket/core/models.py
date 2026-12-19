@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from datetime import date
 from enum import StrEnum
-from typing import Any
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 
 class TicketHubError(Exception):
@@ -133,6 +135,72 @@ class ResolvedIdentity(BaseModel):
     branch_or_worktree: str | None = None
 
 
+NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class ProjectPlanInput(BaseModel, extra="forbid"):
+    """The editable part of a project's roadmap. Milestones are managed separately."""
+
+    title: NonBlank
+    overview_md: str = ""
+    goals: list[NonBlank] = Field(default_factory=list)
+
+
+class MilestoneUpdate(BaseModel, extra="forbid"):
+    # These fields can be omitted from PATCH but cannot be cleared with JSON null.
+    title: NonBlank | SkipJsonSchema[None] = None
+    description_md: str | SkipJsonSchema[None] = None
+    target_date: date | None = Field(default=None, description="Target day (YYYY-MM-DD). Send null to clear.")
+    sort_order: Annotated[int, Field(ge=0, le=2147483647)] | SkipJsonSchema[None] = Field(
+        default=None, description="Lower numbers appear first."
+    )
+    ticket_refs: list[NonBlank] | SkipJsonSchema[None] = Field(
+        default=None,
+        description="Replace membership with these project ticket keys or IDs, moving them from other milestones. "
+                    "Omit to keep membership unchanged. An empty list unassigns all members.",
+    )
+
+    @model_validator(mode="after")
+    def validate_changes(self) -> MilestoneUpdate:
+        if not self.model_fields_set:
+            raise ValueError("Provide at least one milestone field.")
+        for field in self.model_fields_set - {"target_date"}:
+            if getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null.")
+        return self
+
+
+class MilestoneCreate(MilestoneUpdate):
+    title: NonBlank
+
+
+class Milestone(BaseModel):
+    id: str
+    project_id: str
+    key: str
+    title: str
+    description_md: str
+    target_date: date | None
+    sort_order: int
+    status: Literal["planned", "in_progress", "done"]
+    ticket_keys: list[str]
+    ticket_total: int
+    ticket_done: int
+    created_at: str
+    updated_at: str
+
+
+class ProjectPlan(ProjectPlanInput):
+    project_id: str
+    created_at: str | None
+    updated_at: str | None
+    milestones: list[Milestone]
+    milestone_done: int
+    ticket_total: int
+    ticket_done: int
+    unassigned_ticket_keys: list[str]
+
+
 class SubplanDraftInput(BaseModel):
     ref: str | None = None
     title: str
@@ -144,6 +212,7 @@ class SubplanDraftInput(BaseModel):
 class TicketDraftInput(BaseModel):
     ref: str | None = None
     subplan_ref: str | None = None
+    milestone_ref: NonBlank | None = Field(default=None, description="Optional project milestone key (MS-1) or ID.")
     title: str
     description_md: str = ""
     acceptance_criteria: list[str] = Field(default_factory=list)

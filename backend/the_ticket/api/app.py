@@ -16,16 +16,22 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from the_ticket.core.db import Database
-from the_ticket.core.guides import render_seeding_guide, render_worker_guide
+from the_ticket.core.guides import render_roadmap_guide, render_seeding_guide, render_worker_guide
 from the_ticket.core.models import (
     AgentIdentityInput,
     AlignmentSubmissionInput,
     CriterionCheckInput,
     DevSubmissionInput,
+    Milestone,
+    MilestoneCreate,
+    MilestoneUpdate,
+    NonBlank,
     NotFoundError,
     PlanGateOverrides,
     PlanSubmissionInput,
     ProjectConfig,
+    ProjectPlan,
+    ProjectPlanInput,
     QaSubmissionInput,
     SubplanDraftInput,
     TicketDraftInput,
@@ -111,6 +117,9 @@ class TicketCreateBody(BaseModel):
 
 
 class TicketHumanUpdateBody(BaseModel):
+    milestone_ref: NonBlank | None = Field(
+        default=None, description="Set a milestone key or ID, send null to unassign, or omit to keep unchanged."
+    )
     status: str | None = None
     tier_code: str | None = None
     title: str | None = None
@@ -267,7 +276,19 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         yield
         service.db.checkpoint()
 
-    app = FastAPI(title="the-ticket Hub API", version="0.1.0", lifespan=lifespan)
+    roadmap_tag = "Project plan and milestones"
+    app = FastAPI(
+        title="the-ticket Hub API", version="0.1.0", lifespan=lifespan,
+        description="See the [roadmap API walkthrough](./guides/roadmap.md?format=text) for a complete project plan, "
+                    "milestone and ticket example. Use a project slug or ID for `project_ref`.",
+        openapi_tags=[{
+            "name": roadmap_tag,
+            "description": "Each project or product has one **project plan** (roadmap). PUT its goals, then POST "
+                           "ordered **milestones** (work packages). Each ticket belongs to at most one milestone. "
+                           "Use `milestone_ref` on ticket drafts or PATCH an existing ticket. Milestones can span "
+                           "multiple execution plans (`PLN-*`) and leave dependencies, leases and approvals intact.",
+        }],
+    )
 
     app.add_middleware(
         CORSMiddleware,
@@ -293,6 +314,18 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         return {"status": "ok", "db_path": str(service.db.path)}
 
     # Dynamic URL-only Markdown Handover Guides (zero hardcoded local paths)
+    @app.get("/guides/roadmap.md", response_class=PlainTextResponse, tags=[roadmap_tag])
+    def get_roadmap_guide(
+        request: Request, project: str | None = Query(default=None),
+        format: Literal["markdown", "text"] = "markdown",
+    ) -> PlainTextResponse:
+        """Read a worked REST example. Pass a project slug to fill in URLs and format=text for browser viewing."""
+        return PlainTextResponse(
+            render_roadmap_guide(_resolve_hub_base_url(request), project),
+            media_type="text/plain" if format == "text" else "text/markdown",
+            headers={"Content-Disposition": "inline", "Cache-Control": "no-cache"},
+        )
+
     @app.get("/guides/seeding.md", response_class=PlainTextResponse)
     def get_seeding_guide(
         request: Request,
@@ -355,6 +388,57 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     @app.delete("/api/projects/{project_ref}")
     def delete_project(project_ref: str) -> dict[str, Any]:
         return service.delete_project(project_ref)
+
+    @app.get("/api/projects/{project_ref}/project-plan", tags=[roadmap_tag], response_model=ProjectPlan)
+    def get_project_plan(project_ref: str) -> dict[str, Any]:
+        """Read goals, ordered milestones and unassigned ticket keys. Totals include unassigned tickets.
+
+        A new project has an empty roadmap with a default title and null timestamps until the first PUT.
+        """
+        return service.get_project_plan(project_ref)
+
+    @app.put("/api/projects/{project_ref}/project-plan", tags=[roadmap_tag], response_model=ProjectPlan)
+    def put_project_plan(project_ref: str, body: ProjectPlanInput) -> dict[str, Any]:
+        """Set or replace the title, overview and goals. Omitted overview and goals reset to empty.
+
+        Milestones, tickets and execution plans are preserved.
+        """
+        return service.put_project_plan(project_ref, body)
+
+    @app.get("/api/projects/{project_ref}/milestones", tags=[roadmap_tag], response_model=list[Milestone])
+    def list_milestones(project_ref: str) -> list[dict[str, Any]]:
+        """List work packages by ascending sort_order, then creation order."""
+        return service.get_project_plan(project_ref)["milestones"]
+
+    @app.post("/api/projects/{project_ref}/milestones", tags=[roadmap_tag], response_model=Milestone, status_code=201)
+    def create_milestone(project_ref: str, body: MilestoneCreate) -> dict[str, Any]:
+        """Create a work package, appending by default. Save the returned key (e.g. MS-1) for ticket drafts.
+
+        Optional ticket_refs can include existing tickets from any execution plan in this project.
+        """
+        return service.create_milestone(project_ref, body)
+
+    @app.get("/api/projects/{project_ref}/milestones/{milestone_ref}", tags=[roadmap_tag], response_model=Milestone)
+    def get_milestone(project_ref: str, milestone_ref: str) -> dict[str, Any]:
+        """Read by key or ID. Empty and draft/ready-only milestones are planned.
+
+        A nonempty milestone is done when every ticket is done. All other cases are in_progress.
+        """
+        return service.get_milestone(project_ref, milestone_ref)
+
+    @app.patch("/api/projects/{project_ref}/milestones/{milestone_ref}", tags=[roadmap_tag], response_model=Milestone)
+    def update_milestone(project_ref: str, milestone_ref: str, body: MilestoneUpdate) -> dict[str, Any]:
+        """Change only supplied fields. Send target_date as null to clear it.
+
+        ticket_refs replaces the full membership atomically. Use PATCH /tickets/{ticket_ref} with
+        {"milestone_ref":"MS-1"} to add just one ticket, or {"milestone_ref":null} to remove one.
+        """
+        return service.update_milestone(project_ref, milestone_ref, body)
+
+    @app.delete("/api/projects/{project_ref}/milestones/{milestone_ref}", tags=[roadmap_tag])
+    def delete_milestone(project_ref: str, milestone_ref: str) -> dict[str, Any]:
+        """Remove the milestone. Its tickets remain on the board, unassigned and in their current states."""
+        return service.delete_milestone(project_ref, milestone_ref)
 
     # Board, Agent Onboarding (Prime / Work) & Live SSE
     @app.get("/api/projects/{project_ref}/board")
@@ -574,6 +658,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     # Tickets
     @app.post("/api/projects/{project_ref}/tickets", status_code=201)
     def create_ticket(project_ref: str, body: TicketCreateBody) -> dict[str, Any]:
+        """Add a ticket to an execution plan. Optionally set draft.milestone_ref to a milestone key or ID."""
         actor_label = body.actor_label or ("Agent (HTTP)" if body.actor_type == "agent" else "Human")
         return service.create_ticket(
             project_ref=project_ref,
@@ -590,16 +675,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
 
     @app.patch("/api/projects/{project_ref}/tickets/{ticket_ref}")
     def human_update_ticket(project_ref: str, ticket_ref: str, body: TicketHumanUpdateBody) -> dict[str, Any]:
+        """Edit a ticket. Set milestone_ref to a project milestone key or ID to move it, or null to unassign."""
         return service.human_update_ticket(
             project_ref=project_ref,
             ticket_ref=ticket_ref,
-            status=body.status,
-            tier_code=body.tier_code,
-            title=body.title,
-            description_md=body.description_md,
-            acceptance_criteria=body.acceptance_criteria,
-            precondition_refs=body.precondition_refs,
-            actor_label=body.actor_label,
+            **body.model_dump(exclude_unset=True),
         )
 
     @app.post("/api/projects/{project_ref}/tickets/{ticket_ref}/criteria", status_code=201)
@@ -896,7 +976,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         if full_path.startswith("guides/"):
             return JSONResponse(
                 status_code=404,
-                content={"error": "not_found", "message": "Guide not found. Available: /guides/seeding.md, /guides/worker.md"},
+                content={"error": "not_found", "message": "Available guides include /guides/roadmap.md, /guides/seeding.md and /guides/worker.md."},
             )
         index_file = dist_dir / "index.html"
         if index_file.is_file():

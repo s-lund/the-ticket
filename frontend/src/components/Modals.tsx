@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
 import { Lock, X } from "lucide-react";
 import { api } from "../api";
-import type { CapabilityTier, Plan, Project, Ticket } from "../types";
+import type { CapabilityTier, Milestone, Plan, Project, Ticket } from "../types";
 
-function ModalFrame({
+export function ModalFrame({
   title,
   subtitle,
   onClose,
@@ -20,7 +20,10 @@ function ModalFrame({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden"
+        role="dialog"
+        aria-label={title}
+        aria-modal="true"
+        className="w-full max-w-lg max-h-full rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between px-6 pt-5 pb-4 border-b border-slate-100 dark:border-slate-800">
@@ -262,6 +265,8 @@ export function NewPlanModal({
 export function NewTicketModal({
   projectSlug,
   plan,
+  milestones,
+  initialMilestoneKey,
   tiers,
   allTickets,
   onClose,
@@ -269,6 +274,8 @@ export function NewTicketModal({
 }: {
   projectSlug: string;
   plan: Plan;
+  milestones: Milestone[];
+  initialMilestoneKey?: string;
   tiers: CapabilityTier[];
   allTickets: Ticket[];
   onClose: () => void;
@@ -279,6 +286,7 @@ export function NewTicketModal({
   const [criteriaText, setCriteriaText] = useState("");
   const [tierCode, setTierCode] = useState("T2");
   const [subplanKey, setSubplanKey] = useState(plan.subplans[0]?.key || "");
+  const [milestoneKey, setMilestoneKey] = useState(initialMilestoneKey || "");
   const [selectedPreconditions, setSelectedPreconditions] = useState<string[]>([]);
   const [preSearch, setPreSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -327,6 +335,7 @@ export function NewTicketModal({
         plan_ref: plan.key,
         subplan_ref: subplanKey || null,
         draft: {
+          milestone_ref: milestoneKey || null,
           title,
           description_md: description,
           acceptance_criteria: parsedCriteria,
@@ -392,6 +401,19 @@ export function NewTicketModal({
             </div>
           )}
         </div>
+        {milestones.length > 0 && (
+          <label className="block text-xs font-semibold">
+            Milestone
+            <select
+              value={milestoneKey}
+              onChange={(e) => setMilestoneKey(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 font-normal"
+            >
+              <option value="">Unassigned</option>
+              {milestones.map((m) => <option key={m.id} value={m.key}>{m.key} · {m.title}</option>)}
+            </select>
+          </label>
+        )}
         <div>
           <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
             Ticket Title

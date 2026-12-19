@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 import typer
+from pydantic import BaseModel
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -17,12 +18,16 @@ from the_ticket.core.models import (
     AgentIdentityInput,
     AlignmentSubmissionInput,
     DevSubmissionInput,
+    MilestoneCreate,
+    MilestoneUpdate,
     PlanGateOverrides,
     PlanSubmissionInput,
+    ProjectPlanInput,
     QaSubmissionInput,
     TicketDraftInput,
     TicketHubError,
     TicketKind,
+    ValidationError,
 )
 from the_ticket.core.service import TicketHubService
 from the_ticket.core.setup_gen import build_harness_snippets
@@ -33,12 +38,14 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 project_app = typer.Typer(help="Manage registered local projects/boards.")
+milestone_app = typer.Typer(help="Manage project milestones (work packages).")
 plan_app = typer.Typer(help="Create, claim, submit, and approve Plans.")
 align_app = typer.Typer(help="Claim and submit Subplan/Plan Alignment checks.")
 lease_app = typer.Typer(help="Renew or release active agent leases.")
 matrix_app = typer.Typer(help="Inspect and update the (model, thinking_effort) capability matrix.")
 
 app.add_typer(project_app, name="project")
+app.add_typer(milestone_app, name="milestone")
 app.add_typer(plan_app, name="plan")
 app.add_typer(align_app, name="align")
 app.add_typer(lease_app, name="lease")
@@ -156,6 +163,107 @@ def project_list(
             str(st.get("active_leases", 0)),
         )
     console.print(table)
+
+
+Payload = TypeVar("Payload", bound=BaseModel)
+
+
+def _read_payload(path: Path, model: type[Payload]) -> Payload:
+    try:
+        return model.model_validate_json(path.read_text(encoding="utf-8-sig"))
+    except (ValueError, OSError) as exc:
+        raise ValidationError(f"Cannot read {path} as {model.__name__}: {exc}") from exc
+
+
+@project_app.command("plan")
+def project_plan(
+    project: str = typer.Option(..., "--project", "-p"),
+    payload_file: Path | None = typer.Option(None, "--file", "-f", help="Replace roadmap title, overview_md and goals from JSON."),
+    db: str | None = typer.Option(None, "--db", hidden=True),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """Read the roadmap and all milestones. With --file, update the project plan."""
+    try:
+        service = _svc(db)
+        if payload_file:
+            result = service.put_project_plan(project, _read_payload(payload_file, ProjectPlanInput), actor_label="CLI")
+        else:
+            result = service.get_project_plan(project)
+        _emit(result, as_json=as_json)
+    except TicketHubError as exc:
+        _handle_error(exc, as_json=as_json)
+
+
+@milestone_app.command("list")
+def milestone_list(
+    project: str = typer.Option(..., "--project", "-p"),
+    db: str | None = typer.Option(None, "--db", hidden=True),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """List milestones in delivery order."""
+    try:
+        _emit(_svc(db).get_project_plan(project)["milestones"], as_json=as_json)
+    except TicketHubError as exc:
+        _handle_error(exc, as_json=as_json)
+
+
+@milestone_app.command("show")
+def milestone_show(
+    key: str = typer.Argument(..., help="Milestone key or ID"),
+    project: str = typer.Option(..., "--project", "-p"),
+    db: str | None = typer.Option(None, "--db", hidden=True),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """Show the ticket keys and progress of a work package."""
+    try:
+        _emit(_svc(db).get_milestone(project, key), as_json=as_json)
+    except TicketHubError as exc:
+        _handle_error(exc, as_json=as_json)
+
+
+@milestone_app.command("create")
+def milestone_create(
+    project: str = typer.Option(..., "--project", "-p"),
+    payload_file: Path = typer.Option(..., "--file", "-f", help="JSON with title and optional description_md, target_date, sort_order and ticket_refs."),
+    db: str | None = typer.Option(None, "--db", hidden=True),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """Create a milestone from the same JSON as POST /milestones."""
+    try:
+        draft = _read_payload(payload_file, MilestoneCreate)
+        _emit(_svc(db).create_milestone(project, draft, actor_label="CLI"), as_json=as_json)
+    except TicketHubError as exc:
+        _handle_error(exc, as_json=as_json)
+
+
+@milestone_app.command("update")
+def milestone_update(
+    key: str = typer.Argument(..., help="Milestone key or ID"),
+    project: str = typer.Option(..., "--project", "-p"),
+    payload_file: Path = typer.Option(..., "--file", "-f", help="JSON with changed fields only. ticket_refs replaces membership."),
+    db: str | None = typer.Option(None, "--db", hidden=True),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """Change a milestone from the same JSON as PATCH /milestones/{key}."""
+    try:
+        changes = _read_payload(payload_file, MilestoneUpdate)
+        _emit(_svc(db).update_milestone(project, key, changes, actor_label="CLI"), as_json=as_json)
+    except TicketHubError as exc:
+        _handle_error(exc, as_json=as_json)
+
+
+@milestone_app.command("delete")
+def milestone_delete(
+    key: str = typer.Argument(..., help="Milestone key or ID"),
+    project: str = typer.Option(..., "--project", "-p"),
+    db: str | None = typer.Option(None, "--db", hidden=True),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """Remove a milestone and keep its tickets on the board."""
+    try:
+        _emit(_svc(db).delete_milestone(project, key, actor_label="CLI"), as_json=as_json)
+    except TicketHubError as exc:
+        _handle_error(exc, as_json=as_json)
 
 
 # ----------------------------------------------------------------------
@@ -346,6 +454,7 @@ def create_ticket_cmd(
     criterion: list[str] = typer.Option(..., "--criterion", "-c", help="Acceptance criterion (repeatable, required)"),
     description: str = typer.Option("", "--description", "-d"),
     subplan: str | None = typer.Option(None, "--subplan"),
+    milestone: str | None = typer.Option(None, "--milestone", help="Milestone key or ID"),
     precondition: list[str] = typer.Option([], "--precondition", help="Precondition ticket key/ID (repeatable)"),
     tier: str = typer.Option("T2", "--tier", "-t"),
     kind: TicketKind = typer.Option(TicketKind.FEATURE, "--kind"),
@@ -360,6 +469,7 @@ def create_ticket_cmd(
     try:
         draft = TicketDraftInput(
             title=title,
+            milestone_ref=milestone,
             description_md=description,
             acceptance_criteria=criterion,
             file_hints=file_hint,

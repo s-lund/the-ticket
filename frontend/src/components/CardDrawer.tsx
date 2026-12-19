@@ -19,7 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { api, timeAgo } from "../api";
-import type { AcceptanceCriterionItem, CapabilityTier, Ticket, TicketDetail } from "../types";
+import type { AcceptanceCriterionItem, CapabilityTier, Milestone, Ticket, TicketDetail } from "../types";
 import { LeaseBadge, StatusFlagChip, TierPill } from "./Badges";
 
 const STATUS_OPTIONS = [
@@ -36,6 +36,7 @@ const STATUS_OPTIONS = [
 export function CardDrawer({
   projectSlug,
   ticketKey,
+  milestones,
   tiers,
   allTickets,
   onSelectTicket,
@@ -46,6 +47,7 @@ export function CardDrawer({
 }: {
   projectSlug: string;
   ticketKey: string;
+  milestones: Milestone[];
   tiers: CapabilityTier[];
   allTickets: Ticket[];
   onSelectTicket: (ticketKey: string) => void;
@@ -95,25 +97,11 @@ export function CardDrawer({
     }
   }, [liveVersion, load]);
 
-  async function changeTier(tierCode: string) {
+  async function updateTicket(changes: Parameters<typeof api.updateTicket>[2]) {
     setBusy(true);
     setError(null);
     try {
-      await api.updateTicket(projectSlug, ticketKey, { tier_code: tierCode });
-      await load();
-      onUpdated();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function changeStatus(status: string) {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.updateTicket(projectSlug, ticketKey, { status });
+      await api.updateTicket(projectSlug, ticketKey, changes);
       await load();
       onUpdated();
     } catch (err) {
@@ -392,7 +380,7 @@ export function CardDrawer({
                     <select
                       disabled={busy}
                       value={t.tier.code}
-                      onChange={(e) => changeTier(e.target.value)}
+                      onChange={(e) => updateTicket({ tier_code: e.target.value })}
                       className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1 text-xs"
                     >
                       {tiers.map((tier) => (
@@ -410,7 +398,7 @@ export function CardDrawer({
                   <select
                     disabled={busy}
                     value={t.status}
-                    onChange={(e) => changeStatus(e.target.value)}
+                    onChange={(e) => updateTicket({ status: e.target.value })}
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium"
                   >
                     {STATUS_OPTIONS.map((opt) => (
@@ -420,6 +408,20 @@ export function CardDrawer({
                     ))}
                   </select>
                 </div>
+                {milestones.length > 0 && (
+                  <label className="sm:col-span-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    Milestone
+                    <select
+                      disabled={busy}
+                      value={t.milestone_key || ""}
+                      onChange={(e) => updateTicket({ milestone_ref: e.target.value || null })}
+                      className="mt-1.5 w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 px-2.5 py-1.5 text-xs font-medium"
+                    >
+                      <option value="">Unassigned</option>
+                      {milestones.map((m) => <option key={m.id} value={m.key}>{m.key} · {m.title}</option>)}
+                    </select>
+                  </label>
+                )}
               </div>
 
               {/* Active Work Lock Banner OR Mark as Being Worked On */}

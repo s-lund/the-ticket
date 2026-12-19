@@ -7,6 +7,7 @@ import re
 import sqlite3
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import EllipsisType
 from typing import Any, Literal
 
 from the_ticket.core.db import Database, normalize_repo_path, utc_now_iso
@@ -16,12 +17,15 @@ from the_ticket.core.models import (
     ConflictError,
     CriterionCheckInput,
     DevSubmissionInput,
+    MilestoneCreate,
+    MilestoneUpdate,
     NotFoundError,
     PermissionTierError,
     PlanGateOverrides,
     PlanStatus,
     PlanSubmissionInput,
     ProjectConfig,
+    ProjectPlanInput,
     QaSubmissionInput,
     ResolvedIdentity,
     SubplanStatus,
@@ -31,6 +35,7 @@ from the_ticket.core.models import (
     ValidationError,
 )
 from the_ticket.core.resolver import normalize_effort, resolve_identity
+from the_ticket.core.roadmap import get_milestone_row, milestone_id, serialize_milestone, serialize_project_plan
 from the_ticket.core.seed import ensure_seed_data, reset_default_model_mappings
 
 
@@ -805,12 +810,19 @@ class TicketHubService:
             "updated_at": row["updated_at"],
         }
 
-    def _serialize_ticket(self, conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    def _serialize_ticket(
+        self, conn: sqlite3.Connection, row: sqlite3.Row,
+        *, milestones: dict[str, dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         tier = conn.execute("SELECT * FROM capability_tiers WHERE id = ?", (row["tier_id"],)).fetchone()
         initial_tier = conn.execute(
             "SELECT code, name FROM capability_tiers WHERE id = ?", (row["initial_tier_id"],)
         ).fetchone()
         plan = conn.execute("SELECT id, key, title, status FROM plans WHERE id = ?", (row["plan_id"],)).fetchone()
+        milestone = None
+        if row["milestone_id"]:
+            milestone = (milestones[row["milestone_id"]] if milestones is not None
+                         else get_milestone_row(conn, row["project_id"], row["milestone_id"]))
         subplan = (
             conn.execute("SELECT id, key, title, status FROM subplans WHERE id = ?", (row["subplan_id"],)).fetchone()
             if row["subplan_id"]
@@ -840,6 +852,9 @@ class TicketHubService:
             "plan_id": row["plan_id"],
             "plan_key": plan["key"] if plan else None,
             "plan_title": plan["title"] if plan else None,
+            "milestone_id": row["milestone_id"],
+            "milestone_key": milestone["key"] if milestone else None,
+            "milestone_title": milestone["title"] if milestone else None,
             "subplan_id": row["subplan_id"],
             "subplan_key": subplan["key"] if subplan else None,
             "subplan_title": subplan["title"] if subplan else None,
@@ -1082,6 +1097,144 @@ class TicketHubService:
                 payload={"slug": row["slug"], "name": row["name"]},
             )
             return {"deleted": True, "id": row["id"], "slug": row["slug"]}
+
+    # ------------------------------------------------------------------
+    # Project plan (roadmap) and milestones
+    # ------------------------------------------------------------------
+    def get_project_plan(self, project_ref: str) -> dict[str, Any]:
+        with self.db.read() as conn:
+            conn.execute("BEGIN")
+            return serialize_project_plan(conn, self._get_project_row(conn, project_ref))
+
+    def put_project_plan(
+        self, project_ref: str, plan: ProjectPlanInput, *, actor_type: str = "human", actor_label: str = "Human",
+    ) -> dict[str, Any]:
+        with self.db.transaction() as conn:
+            project = self._get_project_row(conn, project_ref)
+            now = utc_now_iso()
+            conn.execute(
+                """
+                INSERT INTO project_plans (project_id, title, overview_md, goals_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(project_id) DO UPDATE SET title = excluded.title, overview_md = excluded.overview_md,
+                    goals_json = excluded.goals_json, updated_at = excluded.updated_at
+                """,
+                (project["id"], plan.title, plan.overview_md.strip(), _jdumps(plan.goals), now, now),
+            )
+            self._record_event(
+                conn, project_id=project["id"], entity_type="project_plan", entity_id=project["id"],
+                event_type="project_plan_updated", actor_type=actor_type, actor_label=actor_label,
+                payload={"title": plan.title},
+            )
+            return serialize_project_plan(conn, project)
+
+    def get_milestone(self, project_ref: str, milestone_ref: str) -> dict[str, Any]:
+        with self.db.read() as conn:
+            conn.execute("BEGIN")
+            project = self._get_project_row(conn, project_ref)
+            return serialize_milestone(conn, get_milestone_row(conn, project["id"], milestone_ref))
+
+    def _replace_milestone_members(
+        self, conn: sqlite3.Connection, milestone: sqlite3.Row, refs: list[str], actor_type: str, actor_label: str,
+    ) -> None:
+        """Only change the grouping. Keep workflow state and leases intact, including for completed tickets."""
+        project_id = milestone["project_id"]
+        members = {
+            t["id"]: t for t in conn.execute(
+                "SELECT id, key, milestone_id FROM tickets WHERE milestone_id = ?", (milestone["id"],)
+            )
+        }
+        requested = {}
+        for ref in refs:
+            ticket = self._get_ticket_row(conn, project_id, ref)
+            if ticket["id"] in requested:
+                raise ValidationError(f"Duplicate ticket '{ticket['key']}' in ticket_refs.")
+            requested[ticket["id"]] = ticket
+        now = utc_now_iso()
+        for tid in members.keys() ^ requested.keys():
+            ticket = requested.get(tid) or members[tid]
+            new_id = milestone["id"] if tid in requested else None
+            conn.execute("UPDATE tickets SET milestone_id = ?, updated_at = ? WHERE id = ?", (new_id, now, tid))
+            self._record_event(
+                conn, project_id=project_id, entity_type="ticket", entity_id=tid,
+                event_type="ticket_milestone_changed", actor_type=actor_type, actor_label=actor_label,
+                payload={"ticket_key": ticket["key"], "from": ticket["milestone_id"], "to": new_id},
+            )
+
+    def create_milestone(
+        self, project_ref: str, draft: MilestoneCreate, *, actor_type: str = "human", actor_label: str = "Human",
+    ) -> dict[str, Any]:
+        with self.db.transaction() as conn:
+            project = self._get_project_row(conn, project_ref)
+            pid = project["id"]
+            key = f"MS-{project['next_milestone_seq']}"
+            mid = f"ms_{uuid.uuid4().hex[:10]}"
+            now = utc_now_iso()
+            order = draft.sort_order
+            if order is None:
+                order = conn.execute(
+                    "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM milestones WHERE project_id = ?", (pid,),
+                ).fetchone()[0]
+            conn.execute(
+                "UPDATE projects SET next_milestone_seq = next_milestone_seq + 1, updated_at = ? WHERE id = ?",
+                (now, pid),
+            )
+            conn.execute(
+                """
+                INSERT INTO milestones
+                    (id, project_id, key, title, description_md, target_date, sort_order, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (mid, pid, key, draft.title, (draft.description_md or "").strip(),
+                 draft.target_date.isoformat() if draft.target_date else None, order, now, now),
+            )
+            row = get_milestone_row(conn, pid, mid)
+            if draft.ticket_refs:
+                self._replace_milestone_members(conn, row, draft.ticket_refs, actor_type, actor_label)
+            self._record_event(
+                conn, project_id=pid, entity_type="milestone", entity_id=mid, event_type="milestone_created",
+                actor_type=actor_type, actor_label=actor_label, payload={"key": key, "title": draft.title},
+            )
+            return serialize_milestone(conn, row)
+
+    def update_milestone(
+        self, project_ref: str, milestone_ref: str, changes: MilestoneUpdate,
+        *, actor_type: str = "human", actor_label: str = "Human",
+    ) -> dict[str, Any]:
+        with self.db.transaction() as conn:
+            pid = self._get_project_row(conn, project_ref)["id"]
+            row = get_milestone_row(conn, pid, milestone_ref)
+            fields = changes.model_dump(mode="json", exclude_unset=True)
+            if changes.ticket_refs is not None:
+                self._replace_milestone_members(conn, row, changes.ticket_refs, actor_type, actor_label)
+            conn.execute(
+                """
+                UPDATE milestones SET title = ?, description_md = ?, target_date = ?, sort_order = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (fields.get("title", row["title"]), fields.get("description_md", row["description_md"]).strip(),
+                 fields.get("target_date", row["target_date"]), fields.get("sort_order", row["sort_order"]),
+                 utc_now_iso(), row["id"]),
+            )
+            self._record_event(
+                conn, project_id=pid, entity_type="milestone", entity_id=row["id"], event_type="milestone_updated",
+                actor_type=actor_type, actor_label=actor_label, payload={"key": row["key"], "fields": list(fields)},
+            )
+            return serialize_milestone(conn, get_milestone_row(conn, pid, row["id"]))
+
+    def delete_milestone(
+        self, project_ref: str, milestone_ref: str, *, actor_type: str = "human", actor_label: str = "Human",
+    ) -> dict[str, Any]:
+        with self.db.transaction() as conn:
+            pid = self._get_project_row(conn, project_ref)["id"]
+            row = get_milestone_row(conn, pid, milestone_ref)
+            self._replace_milestone_members(conn, row, [], actor_type, actor_label)
+            conn.execute("DELETE FROM milestones WHERE id = ?", (row["id"],))
+            self._record_event(
+                conn, project_id=pid, entity_type="milestone", entity_id=row["id"], event_type="milestone_deleted",
+                actor_type=actor_type, actor_label=actor_label, payload={"key": row["key"]},
+            )
+            return {"deleted": True, "key": row["key"], "id": row["id"]}
 
     # ------------------------------------------------------------------
     # Capability Tiers & (Model, Effort) Matrix
@@ -1858,16 +2011,17 @@ class TicketHubService:
                 conn.execute(
                     """
                     INSERT INTO tickets
-                        (id, project_id, plan_id, subplan_id, key, title, description_md,
+                        (id, project_id, plan_id, subplan_id, milestone_id, key, title, description_md,
                          acceptance_criteria_json, file_hints_json, kind, tier_id, initial_tier_id,
                          status, sort_order, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         t_id,
                         project_row["id"],
                         plan["id"],
                         sp_id,
+                        milestone_id(conn, project_row["id"], t.milestone_ref),
                         t_key,
                         t.title.strip(),
                         t.description_md.strip(),
@@ -2136,16 +2290,17 @@ class TicketHubService:
             conn.execute(
                 """
                 INSERT INTO tickets
-                    (id, project_id, plan_id, subplan_id, key, title, description_md,
+                    (id, project_id, plan_id, subplan_id, milestone_id, key, title, description_md,
                      acceptance_criteria_json, file_hints_json, kind, tier_id, initial_tier_id,
                      status, sort_order, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     t_id,
                     project_row["id"],
                     plan["id"],
                     sp_id,
+                    milestone_id(conn, project_row["id"], draft.milestone_ref),
                     t_key,
                     draft.title.strip(),
                     draft.description_md.strip(),
@@ -3130,16 +3285,17 @@ class TicketHubService:
                     conn.execute(
                         """
                         INSERT INTO tickets
-                            (id, project_id, plan_id, subplan_id, key, title, description_md,
+                            (id, project_id, plan_id, subplan_id, milestone_id, key, title, description_md,
                              acceptance_criteria_json, file_hints_json, kind, tier_id, initial_tier_id,
                              status, sort_order, created_at, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             t_id,
                             project_row["id"],
                             plan["id"],
                             rem_sp_id,
+                            milestone_id(conn, project_row["id"], rem.milestone_ref),
                             t_key,
                             rem.title.strip(),
                             rem.description_md.strip(),
@@ -3636,6 +3792,7 @@ class TicketHubService:
         description_md: str | None = None,
         acceptance_criteria: list[str] | None = None,
         precondition_refs: list[str] | None = None,
+        milestone_ref: str | None | EllipsisType = ...,
         actor_label: str = "Human",
     ) -> dict[str, Any]:
         with self.db.transaction() as conn:
@@ -3644,6 +3801,13 @@ class TicketHubService:
             ticket = self._get_ticket_row(conn, project_row["id"], ticket_ref)
             now = utc_now_iso()
             changes: dict[str, Any] = {}
+
+            # Omission preserves membership. Explicit null sends the ticket back to the backlog.
+            new_milestone_id = ticket["milestone_id"]
+            if milestone_ref is not ...:
+                new_milestone_id = milestone_id(conn, project_row["id"], milestone_ref)
+                if new_milestone_id != ticket["milestone_id"]:
+                    changes["milestone_id"] = {"from": ticket["milestone_id"], "to": new_milestone_id}
 
             # Update preconditions first so status validation reflects latest dependency graph
             if precondition_refs is not None:
@@ -3805,10 +3969,11 @@ class TicketHubService:
                 """
                 UPDATE tickets
                 SET status = ?, tier_id = ?, tier_rework_count = ?, title = ?, description_md = ?,
-                    acceptance_criteria_json = ?, active_lease_id = ?, updated_at = ?
+                    acceptance_criteria_json = ?, active_lease_id = ?, milestone_id = ?, updated_at = ?
                 WHERE id = ?
                 """,
-                (new_status, new_tier_id, new_tier_rework, new_title, new_desc, new_ac, new_lease_id, now, ticket["id"]),
+                (new_status, new_tier_id, new_tier_rework, new_title, new_desc, new_ac, new_lease_id,
+                 new_milestone_id, now, ticket["id"]),
             )
             if changes:
                 self._record_event(
@@ -3821,7 +3986,7 @@ class TicketHubService:
                     actor_label=actor_label,
                     payload=changes,
                 )
-            if new_status in (TicketStatus.QA_PASSED, TicketStatus.DONE):
+            if status is not None and new_status in (TicketStatus.QA_PASSED, TicketStatus.DONE):
                 self._recompute_plan_progress(conn, project_row, ticket["plan_id"])
             updated = conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket["id"],)).fetchone()
             return self._serialize_ticket(conn, updated)
@@ -3842,7 +4007,9 @@ class TicketHubService:
                 "SELECT * FROM tickets WHERE project_id = ? ORDER BY sort_order ASC, created_at ASC",
                 (project_row["id"],),
             ).fetchall()
-            tickets = [self._serialize_ticket(conn, t) for t in ticket_rows]
+            project_plan = serialize_project_plan(conn, project_row)
+            milestones = {m["id"]: m for m in project_plan["milestones"]}
+            tickets = [self._serialize_ticket(conn, t, milestones=milestones) for t in ticket_rows]
             latest_seq = conn.execute(
                 "SELECT COALESCE(MAX(seq), 0) FROM events WHERE project_id = ?", (project_row["id"],)
             ).fetchone()[0]
@@ -3852,6 +4019,7 @@ class TicketHubService:
             ).fetchone()[0]
             return {
                 "project": self._serialize_project(project_row),
+                "project_plan": project_plan,
                 "plans": plans,
                 "tickets": tickets,
                 "tiers": tiers,
