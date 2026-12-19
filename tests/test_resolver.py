@@ -57,7 +57,11 @@ def test_version_agnostic_model_classes_resolve_current_and_future_versions(
         ("gemini-5-carbon", "medium", "T4"),
         ("gemini-4-neon", "high", "T4"),
         ("gemini-5.1-neon", "low", "T2"),
-        ("gemini-4-hydrogen", "low", "T1"),
+        ("gemini-4-helium", "low", "T1"),
+        ("gemini-4-helium", "medium", "T2"),
+        ("google/gemini-4-helium", "high", "T3"),
+        ("gemini-4-helium", "xhigh", "T3"),
+        ("gemini-5-helium", "max", "T3"),
         ("gemini-3.8-flash", "medium", "T2"),
         ("gemini-4-flash", "xhigh", "T3"),
         ("gemini-3.5-flash-lite", "low", "T1"),
@@ -113,6 +117,31 @@ def test_version_agnostic_model_classes_resolve_current_and_future_versions(
             )
             assert res.resolved, f"Expected ({model}, {effort}) to resolve"
             assert res.tier_code == expected_tier, f"Expected ({model}, {effort}) -> {expected_tier}, got {res.tier_code}"
+
+
+def test_hydrogen_defaults_upgrade_to_helium_without_overwriting_custom_rows(service: TicketHubService) -> None:
+    with service.db.transaction() as conn:
+        conn.execute(
+            """
+            UPDATE model_mappings SET model_pattern = 'gemini-*-hydrogen*', display_name = 'Gemini Hydrogen'
+            WHERE model_pattern = 'gemini-*-helium*'
+            """
+        )
+        conn.execute("UPDATE model_mappings SET priority = 200 WHERE model_pattern = 'gemini-*-hydrogen*' AND effort_level = 'max'")
+    override = service.upsert_model_mapping(
+        model_pattern="gemini-*-helium*", display_name="My Helium", effort_level="high", tier_code="T4"
+    )
+
+    mappings = TicketHubService(service.db).list_model_mappings()
+    helium = {m["effort_level"]: m for m in mappings if m["model_pattern"] == "gemini-*-helium*"}
+    assert helium["high"] == override
+    assert {effort: m["tier_code"] for effort, m in helium.items()} == {
+        "low": "T1", "medium": "T2", "high": "T4", "xhigh": "T3",
+    }
+    assert helium["low"]["display_name"] == "Gemini Helium"
+    hydrogen = [m for m in mappings if m["model_pattern"] == "gemini-*-hydrogen*"]
+    assert [(m["effort_level"], m["priority"]) for m in hydrogen] == [("max", 200)]
+    assert TicketHubService(service.db).list_model_mappings() == mappings
 
 
 def test_legacy_untouched_matrix_auto_upgrades_while_customized_matrix_is_preserved(tmp_path) -> None:

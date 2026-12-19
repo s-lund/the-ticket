@@ -67,7 +67,7 @@ DEFAULT_MODEL_MAPPINGS: list[tuple[str, str, str, str, int, str, str]] = [
     # ------------------------------------------------------------------
     # Proprietary Model Classes (Version-Agnostic)
     # ------------------------------------------------------------------
-    # Google Gemini (Carbon / Neon / Hydrogen / Flash / Flash Lite)
+    # Google Gemini (Carbon / Neon / Helium / Flash / Flash Lite)
     ("gemini-*-carbon*", "Gemini Carbon", "low", "T3", 120, "Deep reasoning even at low effort", "proprietary"),
     ("gemini-*-carbon*", "Gemini Carbon", "medium", "T4", 120, "Frontier planning, architecture & hard dev (default)", "proprietary"),
     ("gemini-*-carbon*", "Gemini Carbon", "high", "T4", 120, "Maximum frontier reasoning & alignment", "proprietary"),
@@ -78,11 +78,11 @@ DEFAULT_MODEL_MAPPINGS: list[tuple[str, str, str, str, int, str, str]] = [
     ("gemini-*-neon*", "Gemini Neon", "high", "T4", 120, "Frontier planning, alignment & hard dev (default)", "proprietary"),
     ("gemini-*-neon*", "Gemini Neon", "xhigh", "T4", 120, "Maximum reasoning for planning & alignment", "proprietary"),
     ("gemini-*-neon*", "Gemini Neon", "max", "T4", 120, "Maximum reasoning alias", "proprietary"),
-    ("gemini-*-hydrogen*", "Gemini Hydrogen", "low", "T1", 120, "Fast mechanical edits & subtasks", "proprietary"),
-    ("gemini-*-hydrogen*", "Gemini Hydrogen", "medium", "T2", 120, "Standard single-module dev & QA", "proprietary"),
-    ("gemini-*-hydrogen*", "Gemini Hydrogen", "high", "T3", 120, "Deep implementation & debugging jump (default)", "proprietary"),
-    ("gemini-*-hydrogen*", "Gemini Hydrogen", "xhigh", "T3", 120, "Deep reasoning & thorough QA", "proprietary"),
-    ("gemini-*-hydrogen*", "Gemini Hydrogen", "max", "T3", 120, "Deep reasoning alias", "proprietary"),
+    ("gemini-*-helium*", "Gemini Helium", "low", "T1", 120, "Fast mechanical edits & subtasks", "proprietary"),
+    ("gemini-*-helium*", "Gemini Helium", "medium", "T2", 120, "Standard single-module dev & QA", "proprietary"),
+    ("gemini-*-helium*", "Gemini Helium", "high", "T3", 120, "Deep implementation & debugging jump (default)", "proprietary"),
+    ("gemini-*-helium*", "Gemini Helium", "xhigh", "T3", 120, "Deep reasoning & thorough QA", "proprietary"),
+    ("gemini-*-helium*", "Gemini Helium", "max", "T3", 120, "Deep reasoning alias", "proprietary"),
     ("gemini-*-flash*", "Gemini Flash", "low", "T1", 110, "Fast mechanical edits & agent loops", "proprietary"),
     ("gemini-*-flash*", "Gemini Flash", "medium", "T2", 110, "Standard implementation", "proprietary"),
     ("gemini-*-flash*", "Gemini Flash", "high", "T2", 110, "Standard dev & QA", "proprietary"),
@@ -431,6 +431,30 @@ def _is_untouched_legacy_matrix(conn: sqlite3.Connection) -> bool:
     return has_deprecated
 
 
+def _upgrade_gemini_hydrogen(conn: sqlite3.Connection, now: str) -> None:
+    """Rename unchanged Hydrogen defaults in place, keeping any existing Helium overrides."""
+    rows = conn.execute(
+        """
+        SELECT m.id, m.effort_level, t.code, m.priority, m.notes, m.category, h.id AS helium_id
+        FROM model_mappings m
+        JOIN capability_tiers t ON t.id = m.tier_id
+        LEFT JOIN model_mappings h ON h.model_pattern = 'gemini-*-helium*' AND h.effort_level = m.effort_level
+        WHERE m.model_pattern = 'gemini-*-hydrogen*' AND m.display_name = 'Gemini Hydrogen'
+        """
+    ).fetchall()
+    for mapping_id, effort, tier, priority, notes, category, helium_id in rows:
+        replacement = ("gemini-*-helium*", "Gemini Helium", effort, tier, priority, notes, category)
+        if replacement not in DEFAULT_MODEL_MAPPINGS:
+            continue
+        if helium_id is not None:
+            conn.execute("DELETE FROM model_mappings WHERE id = ?", (mapping_id,))
+        else:
+            conn.execute(
+                "UPDATE model_mappings SET model_pattern = ?, display_name = ?, updated_at = ? WHERE id = ?",
+                (replacement[0], replacement[1], now, mapping_id),
+            )
+
+
 def ensure_seed_data(conn: sqlite3.Connection) -> None:
     """Idempotently seed default capability tiers, model matrix, and global playbooks."""
     now = utc_now_iso()
@@ -461,6 +485,8 @@ def ensure_seed_data(conn: sqlite3.Connection) -> None:
     elif _is_untouched_legacy_matrix(conn):
         # Seamlessly upgrade untouched early-2026 default mappings to the current lineup
         reset_default_model_mappings(conn, replace_all=True)
+    else:
+        _upgrade_gemini_hydrogen(conn, now)
 
     for stage_key, title, content_md in DEFAULT_PLAYBOOKS:
         existing = conn.execute(
