@@ -7,16 +7,25 @@ import json
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import Body, FastAPI, Query, Request
+from fastapi import Body, FastAPI, Query, Request, Response
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException
 
 from the_ticket.core.db import Database
-from the_ticket.core.guides import render_roadmap_guide, render_seeding_guide, render_worker_guide
+from the_ticket.core.guides import (
+    guide_url,
+    render_index_guide,
+    render_roadmap_guide,
+    render_seeding_guide,
+    render_worker_guide,
+)
 from the_ticket.core.models import (
     AgentIdentityInput,
     AlignmentSubmissionInput,
@@ -39,6 +48,29 @@ from the_ticket.core.models import (
 )
 from the_ticket.core.service import TicketHubService
 from the_ticket.core.setup_gen import build_harness_snippets
+
+
+class GuideOptions(BaseModel):
+    project: str | None = Field(default=None, description="Project slug or ID to use in examples and links.")
+    format: Literal["markdown", "text"] = "markdown"
+
+    def response(self, content: str) -> PlainTextResponse:
+        return PlainTextResponse(
+            content,
+            media_type="text/plain" if self.format == "text" else "text/markdown",
+            headers={"Content-Disposition": "inline", "Cache-Control": "no-cache"},
+        )
+
+
+GuideQuery = Annotated[GuideOptions, Query()]
+
+
+class APIError(BaseModel):
+    error: str
+    message: str
+    hint: str | None = None
+    details: dict[str, Any] | None = None
+    detail: list[dict[str, Any]] | str | None = None
 
 
 class AgentIdentityBody(BaseModel):
@@ -84,12 +116,13 @@ class ProjectUpdateBody(BaseModel):
     name: str | None = None
     description: str | None = None
     repo_path: str | None = None
-    config: dict[str, Any] | None = None
+    config: ProjectConfig | None = None
 
 
 class PlanCreateBody(BaseModel):
     title: str
     raw_request: str = ""
+    milestone_ref: NonBlank | None = Field(default=None, description="Link to a milestone without a plan, by key or ID.")
     gate_overrides: PlanGateOverrides | None = None
     require_plan_approval: bool | None = None
     require_final_approval: bool | None = None
@@ -279,14 +312,16 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     roadmap_tag = "Project plan and milestones"
     app = FastAPI(
         title="the-ticket Hub API", version="0.1.0", lifespan=lifespan,
-        description="See the [roadmap API walkthrough](./guides/roadmap.md?format=text) for a complete project plan, "
-                    "milestone and ticket example. Use a project slug or ID for `project_ref`.",
+        description="Start at the [documentation hub](./guides/index.md?format=text) for agent workflows, "
+                    "examples and the [roadmap walkthrough](./guides/roadmap.md?format=text). "
+                    "Use a project slug or ID for `project_ref`.",
+        responses={422: {"model": APIError, "description": "Invalid request or workflow data"}},
         openapi_tags=[{
             "name": roadmap_tag,
             "description": "Each project or product has one **project plan** (roadmap). PUT its goals, then POST "
-                           "ordered **milestones** (work packages). Each ticket belongs to at most one milestone. "
-                           "Use `milestone_ref` on ticket drafts or PATCH an existing ticket. Milestones can span "
-                           "multiple execution plans (`PLN-*`) and leave dependencies, leases and approvals intact.",
+                           "ordered **milestones** (work packages). Set `plan_ref` to link an execution plan and "
+                           "include its unassigned tickets. New tickets inherit the link by default. Individual "
+                           "ticket assignments can span plans. Grouping preserves dependencies, leases and approvals.",
         }],
     )
 
@@ -309,56 +344,60 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     async def ticket_hub_error_handler(_request: Request, exc: TicketHubError) -> JSONResponse:
         return JSONResponse(status_code=exc.http_status, content=exc.to_dict())
 
+    @app.exception_handler(RequestValidationError)
+    async def request_validation_handler(_request: Request, exc: RequestValidationError) -> JSONResponse:
+        # Preserve FastAPI's field-level detail for existing clients.
+        errors = exc.errors()
+        message = ". ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in errors)
+        return JSONResponse(status_code=422, content={
+            "error": "validation_error", "message": message, "detail": jsonable_encoder(errors),
+        })
+
+    @app.exception_handler(405)
+    async def method_not_allowed(_request: Request, exc: HTTPException) -> JSONResponse:
+        return JSONResponse(status_code=exc.status_code, headers=exc.headers, content={
+            "error": "method_not_allowed", "message": exc.detail, "detail": exc.detail,
+        })
+
     @app.get("/api/health")
-    def health() -> dict[str, Any]:
-        return {"status": "ok", "db_path": str(service.db.path)}
+    def health(request: Request) -> dict[str, Any]:
+        return {
+            "status": "ok", "db_path": str(service.db.path),
+            "documentation_url": guide_url(_resolve_hub_base_url(request)),
+        }
 
-    # Dynamic URL-only Markdown Handover Guides (zero hardcoded local paths)
-    @app.get("/guides/roadmap.md", response_class=PlainTextResponse, tags=[roadmap_tag])
-    def get_roadmap_guide(
-        request: Request, project: str | None = Query(default=None),
-        format: Literal["markdown", "text"] = "markdown",
-    ) -> PlainTextResponse:
-        """Read a worked REST example. Pass a project slug to fill in URLs and format=text for browser viewing."""
-        return PlainTextResponse(
-            render_roadmap_guide(_resolve_hub_base_url(request), project),
-            media_type="text/plain" if format == "text" else "text/markdown",
-            headers={"Content-Disposition": "inline", "Cache-Control": "no-cache"},
-        )
+    # Keep one canonical document in OpenAPI. Common discovery URLs serve the same content.
+    guide_responses = {200: {"content": {
+        "text/markdown": {"schema": {"type": "string"}},
+        "text/plain": {"schema": {"type": "string"}},
+    }}}
 
-    @app.get("/guides/seeding.md", response_class=PlainTextResponse)
-    def get_seeding_guide(
-        request: Request,
-        project: str | None = Query(default=None),
-    ) -> PlainTextResponse:
-        base_url = _resolve_hub_base_url(request)
-        content = render_seeding_guide(
-            base_url,
-            tiers=service.list_tiers(),
-            project_slug=project,
-        )
-        return PlainTextResponse(
-            content=content,
-            media_type="text/markdown; charset=utf-8",
-            headers={"Content-Disposition": "inline", "Cache-Control": "no-cache"},
-        )
+    @app.get("/llms.txt", include_in_schema=False)
+    @app.get("/guides", include_in_schema=False)
+    @app.get("/guides/", include_in_schema=False)
+    @app.get("/guides/index.md", tags=["Guides"], response_class=Response, responses=guide_responses)
+    def documentation_hub(request: Request, options: GuideQuery) -> PlainTextResponse:
+        """Start here for all ticketing tasks. Use format=text to read the Markdown in a browser."""
+        return options.response(render_index_guide(_resolve_hub_base_url(request), options.project))
 
-    @app.get("/guides/worker.md", response_class=PlainTextResponse)
-    def get_worker_guide(
-        request: Request,
-        project: str | None = Query(default=None),
-    ) -> PlainTextResponse:
-        base_url = _resolve_hub_base_url(request)
-        content = render_worker_guide(
-            base_url,
-            tiers=service.list_tiers(),
-            project_slug=project,
-        )
-        return PlainTextResponse(
-            content=content,
-            media_type="text/markdown; charset=utf-8",
-            headers={"Content-Disposition": "inline", "Cache-Control": "no-cache"},
-        )
+    @app.get("/guides/roadmap.md", tags=["Guides", roadmap_tag], response_class=Response, responses=guide_responses)
+    def get_roadmap_guide(request: Request, options: GuideQuery) -> PlainTextResponse:
+        """Read a worked example of project plans, milestones and ticket assignment."""
+        return options.response(render_roadmap_guide(_resolve_hub_base_url(request), options.project))
+
+    @app.get("/guides/seeding.md", tags=["Guides"], response_class=Response, responses=guide_responses)
+    def get_seeding_guide(request: Request, options: GuideQuery) -> PlainTextResponse:
+        """Plan work and submit a dependency graph."""
+        return options.response(render_seeding_guide(
+            _resolve_hub_base_url(request), tiers=service.list_tiers(), project_slug=options.project,
+        ))
+
+    @app.get("/guides/worker.md", tags=["Guides"], response_class=Response, responses=guide_responses)
+    def get_worker_guide(request: Request, options: GuideQuery) -> PlainTextResponse:
+        """Claim work and submit Dev, QA or alignment evidence."""
+        return options.response(render_worker_guide(
+            _resolve_hub_base_url(request), tiers=service.list_tiers(), project_slug=options.project,
+        ))
 
     # Projects
     @app.get("/api/projects")
@@ -382,7 +421,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             name=body.name,
             description=body.description,
             repo_path=body.repo_path,
-            config_patch=body.config,
+            config_patch=body.config.model_dump(exclude_unset=True) if body.config else None,
         )
 
     @app.delete("/api/projects/{project_ref}")
@@ -414,7 +453,8 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def create_milestone(project_ref: str, body: MilestoneCreate) -> dict[str, Any]:
         """Create a work package, appending by default. Save the returned key (e.g. MS-1) for ticket drafts.
 
-        Optional ticket_refs can include existing tickets from any execution plan in this project.
+        Set plan_ref to link a plan and include its unassigned tickets. Explicit ticket_refs instead
+        define the exact membership and can include tickets from any plan in this project.
         """
         return service.create_milestone(project_ref, body)
 
@@ -430,14 +470,16 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     def update_milestone(project_ref: str, milestone_ref: str, body: MilestoneUpdate) -> dict[str, Any]:
         """Change only supplied fields. Send target_date as null to clear it.
 
-        ticket_refs replaces the full membership atomically. Use PATCH /tickets/{ticket_ref} with
+        Set plan_ref to link a plan and include its unassigned tickets, or null to unlink and keep tickets.
+        A plan already linked elsewhere returns 409. Supplying ticket_refs replaces the full membership
+        atomically, overriding automatic inclusion. Use PATCH /tickets/{ticket_ref} with
         {"milestone_ref":"MS-1"} to add just one ticket, or {"milestone_ref":null} to remove one.
         """
         return service.update_milestone(project_ref, milestone_ref, body)
 
     @app.delete("/api/projects/{project_ref}/milestones/{milestone_ref}", tags=[roadmap_tag])
     def delete_milestone(project_ref: str, milestone_ref: str) -> dict[str, Any]:
-        """Remove the milestone. Its tickets remain on the board, unassigned and in their current states."""
+        """Remove the milestone. Its plan and tickets stay on the board with their workflow states intact."""
         return service.delete_milestone(project_ref, milestone_ref)
 
     # Board, Agent Onboarding (Prime / Work) & Live SSE
@@ -450,67 +492,30 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
         project_ref: str,
         body: AgentIdentityBody = Body(default_factory=AgentIdentityBody),
     ) -> dict[str, Any]:
-        return service.prime(
-            project_ref=project_ref,
-            identity=body.to_identity("http"),
-        )
+        """Resolve identity and find work. Check ok before using queues and next_action."""
+        return service.prime(project_ref=project_ref, identity=body.to_identity())
 
     @app.get("/api/projects/{project_ref}/prime")
     def prime_project_get(
-        project_ref: str,
-        model: str | None = Query(default=None),
-        effort: str | None = Query(default=None),
-        tier_override: str | None = Query(default=None),
-        tier: str | None = Query(default=None),
-        session_id: str | None = Query(default=None),
-        harness: str | None = Query(default=None),
+        project_ref: str, identity: Annotated[AgentIdentityBody, Query()],
     ) -> dict[str, Any]:
-        return service.prime(
-            project_ref=project_ref,
-            identity=AgentIdentityInput(
-                model=model,
-                effort=effort,
-                tier_override=tier_override or tier,
-                session_id=session_id,
-                harness=harness or "http",
-                allow_env_fallback=False,
-            ),
-        )
+        """Same as POST prime, with identity fields in the query string."""
+        return service.prime(project_ref=project_ref, identity=identity.to_identity())
 
     @app.post("/api/projects/{project_ref}/work")
     def list_work_post(
         project_ref: str,
         body: WorkListBody = Body(default_factory=WorkListBody),
     ) -> dict[str, Any]:
-        return service.list_work(
-            project_ref=project_ref,
-            identity=body.to_identity("http"),
-            stage=body.stage,
-        )
+        """List eligible work, optionally by stage. Unresolved identities return 403."""
+        return service.list_work(project_ref=project_ref, identity=body.to_identity(), stage=body.stage)
 
     @app.get("/api/projects/{project_ref}/work")
     def list_work_get(
-        project_ref: str,
-        model: str | None = Query(default=None),
-        effort: str | None = Query(default=None),
-        tier_override: str | None = Query(default=None),
-        tier: str | None = Query(default=None),
-        session_id: str | None = Query(default=None),
-        harness: str | None = Query(default=None),
-        stage: Literal["planning", "dev", "qa", "alignment"] | None = Query(default=None),
+        project_ref: str, query: Annotated[WorkListBody, Query()],
     ) -> dict[str, Any]:
-        return service.list_work(
-            project_ref=project_ref,
-            identity=AgentIdentityInput(
-                model=model,
-                effort=effort,
-                tier_override=tier_override or tier,
-                session_id=session_id,
-                harness=harness or "http",
-                allow_env_fallback=False,
-            ),
-            stage=stage,
-        )
+        """Same as POST work, with identity and optional stage in the query string."""
+        return service.list_work(project_ref=project_ref, identity=query.to_identity(), stage=query.stage)
 
     def _resolve_initial_sse_seq(
         request: Request,
@@ -609,6 +614,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             project_ref=project_ref,
             title=body.title,
             raw_request=body.raw_request,
+            milestone_ref=body.milestone_ref,
             gate_overrides=effective_overrides,
             actor_type=body.actor_type,
             actor_label=actor_label,
@@ -658,7 +664,11 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     # Tickets
     @app.post("/api/projects/{project_ref}/tickets", status_code=201)
     def create_ticket(project_ref: str, body: TicketCreateBody) -> dict[str, Any]:
-        """Add a ticket to an execution plan. Optionally set draft.milestone_ref to a milestone key or ID."""
+        """Add a ticket with a title and at least one acceptance criterion to an execution plan.
+
+        Use draft.milestone_ref and draft.subplan_ref for existing keys or IDs. Top-level subplan_ref
+        is also accepted and must refer to the same subplan if both are supplied.
+        """
         actor_label = body.actor_label or ("Agent (HTTP)" if body.actor_type == "agent" else "Human")
         return service.create_ticket(
             project_ref=project_ref,
@@ -969,15 +979,21 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
     if assets_dir.is_dir():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
-    @app.get("/{full_path:path}")
-    def serve_spa(full_path: str):
-        if full_path.startswith("api/"):
-            return JSONResponse(status_code=404, content={"error": "not_found", "message": "API route not found"})
-        if full_path.startswith("guides/"):
-            return JSONResponse(
-                status_code=404,
-                content={"error": "not_found", "message": "Available guides include /guides/roadmap.md, /guides/seeding.md and /guides/worker.md."},
-            )
+    # A catch-all GET route would turn unknown POST/PUT paths into 405s and mask
+    # method errors on real API paths. Fall back to the SPA only after routing.
+    @app.exception_handler(404)
+    def route_not_found(request: Request, _exc: HTTPException):
+        path = request.scope["path"].removeprefix(request.scope.get("root_path", "")).lstrip("/")
+        if request.method == "GET" and path.split("/", 1)[0] not in {"api", "guides", "assets"}:
+            return serve_spa(request, path)
+        error = NotFoundError("Route not found.", hint=f"Start at {guide_url(_resolve_hub_base_url(request))}")
+        return JSONResponse(status_code=error.http_status, content=error.to_dict())
+
+    @app.get("/", include_in_schema=False)
+    def home(request: Request):
+        return serve_spa(request, "")
+
+    def serve_spa(request: Request, full_path: str):
         index_file = dist_dir / "index.html"
         if index_file.is_file():
             requested = dist_dir / full_path
@@ -988,6 +1004,7 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
             status_code=200,
             content={
                 "name": "the-ticket",
+                "documentation_url": guide_url(_resolve_hub_base_url(request)),
                 "message": "API is running. Build frontend (`cd frontend && npm run build`) to serve the Web UI here.",
             },
         )

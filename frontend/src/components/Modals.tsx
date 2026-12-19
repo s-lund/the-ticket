@@ -146,15 +146,18 @@ export function NewProjectModal({
 
 export function NewPlanModal({
   projectSlug,
+  milestones,
   onClose,
   onCreated,
 }: {
   projectSlug: string;
+  milestones: Milestone[];
   onClose: () => void;
   onCreated: () => void;
 }) {
   const [title, setTitle] = useState("");
   const [rawRequest, setRawRequest] = useState("");
+  const [milestoneKey, setMilestoneKey] = useState("");
   const [pausePlan, setPausePlan] = useState(false);
   const [pauseFinal, setPauseFinal] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -168,6 +171,7 @@ export function NewPlanModal({
       await api.createPlan(projectSlug, {
         title,
         raw_request: rawRequest,
+        milestone_ref: milestoneKey || undefined,
         gate_overrides: {
           require_plan_approval: pausePlan ? true : null,
           require_final_approval: pauseFinal ? true : null,
@@ -218,6 +222,21 @@ export function NewPlanModal({
             className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
         </div>
+        {milestones.length > 0 && (
+          <label className="block text-xs font-semibold">
+            Milestone
+            <select className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-normal dark:border-slate-700 dark:bg-slate-950"
+              value={milestoneKey} onChange={(e) => setMilestoneKey(e.target.value)}>
+              <option value="">Unassigned</option>
+              {milestones.map((m) => (
+                <option key={m.id} value={m.key} disabled={!!m.plan_id}>
+                  {m.key} · {m.title}{m.plan_key ? ` (linked to ${m.plan_key})` : ""}
+                </option>
+              ))}
+            </select>
+            {milestoneKey && <span className="mt-1 block font-normal text-slate-500">New tickets will default to this milestone.</span>}
+          </label>
+        )}
         <div className="rounded-xl bg-slate-50 dark:bg-slate-950/80 border border-slate-200/80 dark:border-slate-800 p-3 space-y-2">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">
             Optional Human Review Gates (Autonomous by Default)
@@ -286,7 +305,7 @@ export function NewTicketModal({
   const [criteriaText, setCriteriaText] = useState("");
   const [tierCode, setTierCode] = useState("T2");
   const [subplanKey, setSubplanKey] = useState(plan.subplans[0]?.key || "");
-  const [milestoneKey, setMilestoneKey] = useState(initialMilestoneKey || "");
+  const [milestoneKey, setMilestoneKey] = useState(initialMilestoneKey ?? plan.milestone_key ?? "");
   const [selectedPreconditions, setSelectedPreconditions] = useState<string[]>([]);
   const [preSearch, setPreSearch] = useState("");
   const [error, setError] = useState<string | null>(null);

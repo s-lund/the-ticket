@@ -105,7 +105,7 @@ def create_mcp_server(db_path: str | None = None) -> MCPServer:
 
     @mcp.tool()
     def ticket_create_milestone(project: str, draft: MilestoneCreate) -> str:
-        """Create a work package. Optional ticket_refs move existing tickets here. Use its key as milestone_ref on new drafts."""
+        """Create a milestone. plan_ref links a plan and includes unassigned tickets. ticket_refs sets exact membership."""
         return _run(lambda: _service().create_milestone(project, draft, actor_type="agent", actor_label="Agent (MCP)"))
 
     @mcp.tool()
@@ -115,7 +115,7 @@ def create_mcp_server(db_path: str | None = None) -> MCPServer:
 
     @mcp.tool()
     def ticket_update_milestone(project: str, milestone_key: str, changes: MilestoneUpdate) -> str:
-        """Edit supplied fields only. ticket_refs replaces the full membership. Omit it to preserve tickets."""
+        """Link a plan via plan_ref or unlink with null. ticket_refs overrides automatic inclusion with exact membership."""
         return _run(lambda: _service().update_milestone(
             project, milestone_key, changes, actor_type="agent", actor_label="Agent (MCP)",
         ))
@@ -135,14 +135,16 @@ def create_mcp_server(db_path: str | None = None) -> MCPServer:
         project: str | None = None,
         require_plan_approval: bool | None = None,
         require_final_approval: bool | None = None,
+        milestone_ref: str | None = None,
     ) -> str:
-        """Create a new Plan idea in `needs_plan` status on a project board."""
+        """Create a new Plan in needs_plan. Optionally link a milestone that has no plan yet."""
         return _run(
             lambda: _service().create_plan(
                 repo_path=repo_path,
                 project_ref=project,
                 title=title,
                 raw_request=raw_request,
+                milestone_ref=milestone_ref,
                 gate_overrides=PlanGateOverrides(
                     require_plan_approval=require_plan_approval,
                     require_final_approval=require_final_approval,
@@ -236,7 +238,7 @@ def create_mcp_server(db_path: str | None = None) -> MCPServer:
                 subplan_ref=subplan_key,
                 draft=TicketDraftInput(
                     title=title,
-                    milestone_ref=milestone_ref,
+                    **({"milestone_ref": milestone_ref} if milestone_ref is not None else {}),
                     description_md=description_md,
                     acceptance_criteria=acceptance_criteria,
                     file_hints=file_hints or [],

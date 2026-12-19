@@ -35,7 +35,14 @@ from the_ticket.core.models import (
     ValidationError,
 )
 from the_ticket.core.resolver import normalize_effort, resolve_identity
-from the_ticket.core.roadmap import get_milestone_row, milestone_id, serialize_milestone, serialize_project_plan
+from the_ticket.core.roadmap import (
+    draft_milestone_id,
+    get_milestone_row,
+    milestone_id,
+    plan_milestone,
+    serialize_milestone,
+    serialize_project_plan,
+)
 from the_ticket.core.seed import ensure_seed_data, reset_default_model_mappings
 
 
@@ -894,6 +901,7 @@ class TicketHubService:
         }
 
     def _serialize_plan(self, conn: sqlite3.Connection, project_row: sqlite3.Row, row: sqlite3.Row) -> dict[str, Any]:
+        milestone = plan_milestone(conn, row["id"])
         subplans = conn.execute(
             "SELECT * FROM subplans WHERE plan_id = ? ORDER BY sort_order ASC", (row["id"],)
         ).fetchall()
@@ -937,6 +945,9 @@ class TicketHubService:
             "key": row["key"],
             "title": row["title"],
             "raw_request": row["raw_request"],
+            "milestone_id": milestone["id"] if milestone else None,
+            "milestone_key": milestone["key"] if milestone else None,
+            "milestone_title": milestone["title"] if milestone else None,
             "spec_md": row["spec_md"],
             "goals": _jloads(row["goals_json"], []),
             "non_goals": _jloads(row["non_goals_json"], []),
@@ -996,6 +1007,7 @@ class TicketHubService:
         now = utc_now_iso()
         pid = f"prj_{uuid.uuid4().hex[:10]}"
         with self.db.transaction() as conn:
+            self._get_tier_row(conn, cfg.min_planning_tier_code)
             existing_path = conn.execute(
                 "SELECT slug FROM projects WHERE repo_path_norm = ?", (norm,)
             ).fetchone()
@@ -1134,6 +1146,52 @@ class TicketHubService:
             project = self._get_project_row(conn, project_ref)
             return serialize_milestone(conn, get_milestone_row(conn, project["id"], milestone_ref))
 
+    def _set_milestone_plan(
+        self, conn: sqlite3.Connection, milestone: sqlite3.Row, plan_ref: str | None,
+        actor_type: str, actor_label: str, *, include_unassigned: bool = True,
+    ) -> None:
+        pid, mid = milestone["project_id"], milestone["id"]
+        plan = self._get_plan_row(conn, pid, plan_ref) if plan_ref is not None else None
+        plan_id = plan["id"] if plan else None
+        previous = milestone["plan_id"]
+        if previous == plan_id:
+            return
+        if plan:
+            linked = plan_milestone(conn, plan_id)
+            if linked:
+                raise ConflictError(
+                    f"Plan {plan['key']} already belongs to {linked['key']}.",
+                    hint="Unlink it there first by setting plan_ref to null. Existing ticket assignments are kept.",
+                )
+        conn.execute("UPDATE milestones SET plan_id = ?, updated_at = ? WHERE id = ?", (plan_id, utc_now_iso(), mid))
+        for affected, old, new in ((previous, mid, None), (plan_id, None, mid)):
+            if affected:
+                self._record_event(
+                    conn, project_id=pid, entity_type="plan", entity_id=affected,
+                    event_type="plan_milestone_changed", actor_type=actor_type, actor_label=actor_label,
+                    payload={"from": old, "to": new, "milestone_key": milestone["key"]},
+                )
+        if plan_id and include_unassigned:
+            tickets = conn.execute(
+                "SELECT id, key, milestone_id FROM tickets WHERE plan_id = ? AND milestone_id IS NULL",
+                (plan_id,),
+            ).fetchall()
+            for ticket in tickets:
+                self._move_milestone_ticket(conn, pid, ticket, mid, actor_type, actor_label)
+
+    def _move_milestone_ticket(
+        self, conn: sqlite3.Connection, project_id: str, ticket: sqlite3.Row, new_id: str | None,
+        actor_type: str, actor_label: str,
+    ) -> None:
+        conn.execute(
+            "UPDATE tickets SET milestone_id = ?, updated_at = ? WHERE id = ?", (new_id, utc_now_iso(), ticket["id"])
+        )
+        self._record_event(
+            conn, project_id=project_id, entity_type="ticket", entity_id=ticket["id"],
+            event_type="ticket_milestone_changed", actor_type=actor_type, actor_label=actor_label,
+            payload={"ticket_key": ticket["key"], "from": ticket["milestone_id"], "to": new_id},
+        )
+
     def _replace_milestone_members(
         self, conn: sqlite3.Connection, milestone: sqlite3.Row, refs: list[str], actor_type: str, actor_label: str,
     ) -> None:
@@ -1150,16 +1208,20 @@ class TicketHubService:
             if ticket["id"] in requested:
                 raise ValidationError(f"Duplicate ticket '{ticket['key']}' in ticket_refs.")
             requested[ticket["id"]] = ticket
-        now = utc_now_iso()
         for tid in members.keys() ^ requested.keys():
             ticket = requested.get(tid) or members[tid]
             new_id = milestone["id"] if tid in requested else None
-            conn.execute("UPDATE tickets SET milestone_id = ?, updated_at = ? WHERE id = ?", (new_id, now, tid))
-            self._record_event(
-                conn, project_id=project_id, entity_type="ticket", entity_id=tid,
-                event_type="ticket_milestone_changed", actor_type=actor_type, actor_label=actor_label,
-                payload={"ticket_key": ticket["key"], "from": ticket["milestone_id"], "to": new_id},
+            self._move_milestone_ticket(conn, project_id, ticket, new_id, actor_type, actor_label)
+
+    def _set_milestone_membership(
+        self, conn: sqlite3.Connection, row: sqlite3.Row, changes: MilestoneUpdate, actor_type: str, actor_label: str,
+    ) -> None:
+        if "plan_ref" in changes.model_fields_set:
+            self._set_milestone_plan(
+                conn, row, changes.plan_ref, actor_type, actor_label, include_unassigned=changes.ticket_refs is None,
             )
+        if changes.ticket_refs is not None:
+            self._replace_milestone_members(conn, row, changes.ticket_refs, actor_type, actor_label)
 
     def create_milestone(
         self, project_ref: str, draft: MilestoneCreate, *, actor_type: str = "human", actor_label: str = "Human",
@@ -1189,13 +1251,12 @@ class TicketHubService:
                  draft.target_date.isoformat() if draft.target_date else None, order, now, now),
             )
             row = get_milestone_row(conn, pid, mid)
-            if draft.ticket_refs:
-                self._replace_milestone_members(conn, row, draft.ticket_refs, actor_type, actor_label)
+            self._set_milestone_membership(conn, row, draft, actor_type, actor_label)
             self._record_event(
                 conn, project_id=pid, entity_type="milestone", entity_id=mid, event_type="milestone_created",
                 actor_type=actor_type, actor_label=actor_label, payload={"key": key, "title": draft.title},
             )
-            return serialize_milestone(conn, row)
+            return serialize_milestone(conn, get_milestone_row(conn, pid, mid))
 
     def update_milestone(
         self, project_ref: str, milestone_ref: str, changes: MilestoneUpdate,
@@ -1205,8 +1266,7 @@ class TicketHubService:
             pid = self._get_project_row(conn, project_ref)["id"]
             row = get_milestone_row(conn, pid, milestone_ref)
             fields = changes.model_dump(mode="json", exclude_unset=True)
-            if changes.ticket_refs is not None:
-                self._replace_milestone_members(conn, row, changes.ticket_refs, actor_type, actor_label)
+            self._set_milestone_membership(conn, row, changes, actor_type, actor_label)
             conn.execute(
                 """
                 UPDATE milestones SET title = ?, description_md = ?, target_date = ?, sort_order = ?, updated_at = ?
@@ -1228,6 +1288,7 @@ class TicketHubService:
         with self.db.transaction() as conn:
             pid = self._get_project_row(conn, project_ref)["id"]
             row = get_milestone_row(conn, pid, milestone_ref)
+            self._set_milestone_plan(conn, row, None, actor_type, actor_label)
             self._replace_milestone_members(conn, row, [], actor_type, actor_label)
             conn.execute("DELETE FROM milestones WHERE id = ?", (row["id"],))
             self._record_event(
@@ -1622,6 +1683,7 @@ class TicketHubService:
             first = queues["alignment"][0]
             next_action = {
                 "action": "claim_alignment",
+                "stage": "alignment",
                 "entity_type": first["entity_type"],
                 "key": first["key"],
                 "title": first["title"],
@@ -1632,6 +1694,7 @@ class TicketHubService:
             next_action = {
                 "action": "claim_ticket",
                 "stage": "qa",
+                "entity_type": "ticket",
                 "key": first["key"],
                 "title": first["title"],
                 "reason": "Verifying completed dev work clears downstream blockers.",
@@ -1641,6 +1704,7 @@ class TicketHubService:
             next_action = {
                 "action": "claim_ticket",
                 "stage": "dev",
+                "entity_type": "ticket",
                 "key": first["key"],
                 "title": first["title"],
                 "reason": "Rework ticket ready for immediate fix." if first["status"] == TicketStatus.REWORK else "Next unblocked dev ticket in your tier.",
@@ -1649,6 +1713,8 @@ class TicketHubService:
             first = queues["planning"][0]
             next_action = {
                 "action": "claim_planning",
+                "stage": "planning",
+                "entity_type": "plan",
                 "key": first["key"],
                 "title": first["title"],
                 "reason": "Raw plan awaiting top-tier decomposition into subplans and tickets.",
@@ -1743,6 +1809,7 @@ class TicketHubService:
             resolved = self._require_resolved_identity(conn, identity)
             work = self._build_eligible_work(conn, project_row, resolved, stage_filter=stage)
             return {
+                "ok": True,
                 "project": {"id": project_row["id"], "slug": project_row["slug"], "name": project_row["name"]},
                 "identity": resolved.model_dump(),
                 **work,
@@ -1759,6 +1826,7 @@ class TicketHubService:
         title: str,
         raw_request: str = "",
         gate_overrides: PlanGateOverrides | None = None,
+        milestone_ref: str | None = None,
         actor_type: str = "human",
         actor_label: str = "Human",
     ) -> dict[str, Any]:
@@ -1807,6 +1875,11 @@ class TicketHubService:
                 actor_label=actor_label,
                 payload={"key": key, "title": title.strip()},
             )
+            if milestone_ref is not None:
+                milestone = get_milestone_row(conn, project_row["id"], milestone_ref)
+                if milestone["plan_id"]:
+                    raise ConflictError(f"Milestone {milestone['key']} already has plan {milestone['plan_key']}.")
+                self._set_milestone_plan(conn, milestone, plan_id, actor_type, actor_label)
             row = conn.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)).fetchone()
             return self._serialize_plan(conn, project_row, row)
 
@@ -1856,11 +1929,13 @@ class TicketHubService:
             )
             updated = conn.execute("SELECT * FROM plans WHERE id = ?", (plan["id"],)).fetchone()
             tiers = [dict(r) for r in conn.execute("SELECT code, name, rank, sizing_guidance FROM capability_tiers ORDER BY rank ASC").fetchall()]
+            playbook = self._get_effective_playbook(conn, "planning", project_row["id"])
             return {
                 "plan": self._serialize_plan(conn, project_row, updated),
                 "lease": lease,
+                "playbook": playbook,
                 "playbooks": {
-                    "planning": self._get_effective_playbook(conn, "planning", project_row["id"]),
+                    "planning": playbook,
                     "sizing_rubric": self._get_effective_playbook(conn, "sizing_rubric", project_row["id"]),
                 },
                 "capability_tiers": tiers,
@@ -2021,7 +2096,7 @@ class TicketHubService:
                         project_row["id"],
                         plan["id"],
                         sp_id,
-                        milestone_id(conn, project_row["id"], t.milestone_ref),
+                        draft_milestone_id(conn, plan, t),
                         t_key,
                         t.title.strip(),
                         t.description_md.strip(),
@@ -2250,8 +2325,11 @@ class TicketHubService:
             project_row = self._resolve_project_row(conn, repo_path=repo_path, project_ref=project_ref)
             plan = self._get_plan_row(conn, project_row["id"], plan_ref)
             sp_id: str | None = None
-            if subplan_ref:
-                sp_row = self._get_subplan_row(conn, project_row["id"], subplan_ref)
+            target_subplan = draft.subplan_ref or subplan_ref
+            if target_subplan:
+                sp_row = self._get_subplan_row(conn, project_row["id"], target_subplan)
+                if subplan_ref and subplan_ref != sp_row["id"] and subplan_ref.upper() != sp_row["key"]:
+                    raise ValidationError("subplan_ref and draft.subplan_ref must identify the same subplan.")
                 if sp_row["plan_id"] != plan["id"]:
                     raise ValidationError(
                         f"Subplan '{sp_row['key']}' belongs to a different plan, not '{plan['key']}'."
@@ -2300,7 +2378,7 @@ class TicketHubService:
                     project_row["id"],
                     plan["id"],
                     sp_id,
-                    milestone_id(conn, project_row["id"], draft.milestone_ref),
+                    draft_milestone_id(conn, plan, draft),
                     t_key,
                     draft.title.strip(),
                     draft.description_md.strip(),
@@ -3069,13 +3147,15 @@ class TicketHubService:
                     }
                 )
 
+            playbook = self._get_effective_playbook(conn, "alignment", project_row["id"])
             return {
                 "target": target_payload,
                 "lease": lease,
+                "playbook": playbook,
                 "original_plan": self._serialize_plan(conn, project_row, plan),
                 "child_tickets": ticket_summaries,
                 "playbooks": {
-                    "alignment": self._get_effective_playbook(conn, "alignment", project_row["id"]),
+                    "alignment": playbook,
                     "sizing_rubric": self._get_effective_playbook(conn, "sizing_rubric", project_row["id"]),
                 },
             }
@@ -3295,7 +3375,7 @@ class TicketHubService:
                             project_row["id"],
                             plan["id"],
                             rem_sp_id,
-                            milestone_id(conn, project_row["id"], rem.milestone_ref),
+                            draft_milestone_id(conn, plan, rem),
                             t_key,
                             rem.title.strip(),
                             rem.description_md.strip(),

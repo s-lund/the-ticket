@@ -157,6 +157,9 @@ export interface Subplan {
 export interface Plan {
   id: string;
   project_id: string;
+  milestone_id: string | null;
+  milestone_key: string | null;
+  milestone_title: string | null;
   key: string;
   title: string;
   raw_request: string;
@@ -196,6 +199,10 @@ export interface Plan {
 export interface Milestone {
   id: string;
   project_id: string;
+  plan_id: string | null;
+  plan_key: string | null;
+  plan_title: string | null;
+  plan_status: Plan["status"] | null;
   key: string;
   title: string;
   description_md: string;

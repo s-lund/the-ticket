@@ -1,4 +1,4 @@
-"""Dynamic URL-only Markdown handover guides for external Seeding and Worker models."""
+"""One HTTP entry point and project-aware Markdown walkthroughs for the-ticket."""
 
 from __future__ import annotations
 
@@ -7,10 +7,37 @@ from typing import Any
 from urllib.parse import quote
 
 
+def _encoded_project(project_slug: str | None) -> str:
+    return quote((project_slug or "").strip(), safe="")
+
+
+def guide_url(hub_url: str, name: str = "index", project_slug: str | None = None) -> str:
+    project = _encoded_project(project_slug)
+    query = f"?project={project}" if project else ""
+    return f"{hub_url.rstrip('/')}/guides/{name}.md{query}"
+
+
+def render_index_guide(hub_url: str, project_slug: str | None = None) -> str:
+    guide = Path(__file__).with_name("index.md").read_text(encoding="utf-8")
+    for name in ("seeding", "worker", "roadmap"):
+        guide = guide.replace(f"<{name}-guide>", guide_url(hub_url, name, project_slug))
+    project = _encoded_project(project_slug)
+    return (
+        guide.replace("<project-api>", "<hub-url>/api/projects/<project_slug>")
+        .replace("<hub-url>", hub_url.rstrip("/"))
+        .replace("<project_slug>", project or "<project_slug>")
+        .replace("<project-query>", f"?project_ref={project}" if project else "")
+    )
+
+
 def render_roadmap_guide(hub_url: str, project_slug: str | None = None) -> str:
     guide = Path(__file__).with_name("roadmap.md").read_text(encoding="utf-8")
-    slug = quote((project_slug or "").strip(), safe="") or "<project_slug>"
-    return guide.replace("<hub-url>", hub_url.rstrip("/")).replace("<project_slug>", slug)
+    slug = _encoded_project(project_slug) or "<project_slug>"
+    return (
+        guide.replace("<hub-url>", hub_url.rstrip("/"))
+        .replace("<project_slug>", slug)
+        .replace("<index-guide>", guide_url(hub_url, "index", project_slug))
+    )
 
 
 def _format_tiers_table(tiers: list[dict[str, Any]] | None) -> str:
@@ -40,10 +67,12 @@ def render_seeding_guide(
 ) -> str:
     """Render the URL-only Seeding / Planning Model guide with live hub URL interpolation."""
     base = hub_url.rstrip("/")
-    slug = (project_slug or "").strip() or "<project_slug>"
+    slug = _encoded_project(project_slug) or "<project_slug>"
     tiers_table = _format_tiers_table(tiers)
 
     return f"""# the-ticket — Seeding & Planning Model Guide
+
+[Documentation hub]({guide_url(base, "index", project_slug)})
 
 **Hub Base URL:** `{base}`
 
@@ -54,8 +83,8 @@ def render_seeding_guide(
 
 - **Universal zero-install path (local or remote):** Call the Hub HTTP REST API directly at `{base}/api/...` (no local repo clone or CLI install of `the-ticket` is required).
 - **Optional MCP path:** If the `the-ticket` MCP server is connected in your harness, equivalent MCP tool names are listed alongside each step.
-- **Top-tier capability required:** Planning requires the project's planning tier (default `T4` Frontier). Always declare your real `(model, effort)` pair (or an explicit `tier_override` if given by the user) — never guess silently.
-- **Reuse ONE `session_id`:** Pick a stable `session_id` (for example `"seeder-1"`) and pass that exact same `session_id` to `claim-planning` and `submit` so the hub confirms lease ownership.
+- Planning requires the project's minimum planning tier (default `T4` Frontier). Declare your real `(model, effort)` pair or an explicit `tier_override` given by the user.
+- Replace `seeder-1` in the examples with a unique `session_id` for this run. Reuse it for `prime`, `claim-planning` and `submit` so the hub can verify lease ownership.
 
 ---
 
@@ -65,7 +94,7 @@ def render_seeding_guide(
    - `GET {base}/api/health`
    - `GET {base}/api/projects`
 2. Locate the target project's `slug` (or verify `{slug}` if provided in your prompt).
-3. **If the project does not exist yet**, register it:
+3. If registration is part of the task and the project is missing, register it.
    - **HTTP:** `POST {base}/api/projects`
    ```json
    {{
@@ -82,8 +111,8 @@ def render_seeding_guide(
 ## Step 2 — Check Existing Board & Confirm Your Planning Tier
 
 Check `GET {base}/api/projects/{slug}/project-plan` for the product goals and ordered milestones.
-When planning for a work package, use its key as `milestone_ref` on each relevant ticket in the submission.
-The project plan spans execution Plans. See `{base}/guides/roadmap.md` for creating milestones and grouping existing work.
+When planning for a work package, pass its key as `milestone_ref` when creating the plan (new tickets then inherit that milestone automatically unless a draft sets `milestone_ref` explicitly or `null`), or set `milestone_ref` on individual tickets in the submission.
+The project plan spans execution Plans. See the [roadmap guide]({guide_url(base, "roadmap", project_slug)}) for creating milestones, linking existing plans (`plan_ref`) and grouping existing work.
 
 1. Inspect the current board so you avoid duplicating plans and can link preconditions to any existing ticket keys (e.g. `TKT-3`):
    - **HTTP:** `GET {base}/api/projects/{slug}/board`
@@ -97,27 +126,27 @@ The project plan spans execution Plans. See `{base}/guides/roadmap.md` for creat
    }}
    ```
    - If `"ok": false` (e.g. `unmapped_model_effort`), the hub records your `(model, effort)` in the **Model Matrix** UI automatically. Stop and ask the user to map it or give you an explicit `tier_override`.
+   - If `can_plan_or_align` is false, report `min_planning_tier` and stop before creating or claiming a plan.
    - You can also inspect mapped models at `GET {base}/api/matrix` and tiers at `GET {base}/api/tiers`.
 
 ---
 
-## Step 3 — Create the Plan
+## Step 3 — Find or Create the Plan
+
+If the requested plan already exists in `needs_plan`, use its key and go to Step 4.
+For a new request, omit gate overrides to inherit the project defaults.
 
 - **HTTP:** `POST {base}/api/projects/{slug}/plans` *(MCP: `ticket_create_plan`)*
 ```json
 {{
   "title": "Concise Plan Title",
   "raw_request": "Full goal, context, constraints, and desired user-visible outcomes.",
-  "gate_overrides": {{
-    "require_plan_approval": false,
-    "require_final_approval": false,
-    "align_subplans": true
-  }},
   "actor_type": "agent",
   "actor_label": "Seeder"
 }}
 ```
-- **Optional approval gate:** Set `"require_plan_approval": true` (inside `gate_overrides` or as a top-level boolean) when the user wants to review the ticket DAG before worker models start coding. When `true`, submitting the plan places it in `awaiting_plan_approval` with tickets in `draft` until a human approves it on the board. Leave `false` (default) for immediate autonomous execution (`active` / `ready`).
+- **Optional milestone link** — Set `"milestone_ref": "MS-1"` to link this plan to an unlinked milestone so new tickets inherit it by default.
+- **Optional approval gate** — Set `"require_plan_approval": true` (inside `gate_overrides` or as a top-level boolean) when the user wants to review the ticket graph before work starts. Check the returned `effective_gates`. If approval is required, submission leaves the plan in `awaiting_plan_approval` and tickets in `draft` until a human approves.
 - Save the returned plan `key` (e.g. `PLN-1`).
 
 ---
@@ -133,7 +162,7 @@ The project plan spans execution Plans. See `{base}/guides/roadmap.md` for creat
 }}
 ```
 - **Read the response carefully before slicing:** It returns:
-  - `playbooks.planning` — live Planning & Subplan Slicing Playbook (including any project-specific override)
+  - `playbook.content_md` — live planning instructions, also available under `playbooks.planning.content_md`
   - `playbooks.sizing_rubric` — live Capability Tier Sizing Rubric
   - `capability_tiers` — live `T1`–`T4` sizing guidance
   - `lease.id` — your active planning lease (renew with `POST {base}/api/leases/<lease_id>/heartbeat` on long sessions, or release with `POST {base}/api/leases/<lease_id>/release` if aborting)
@@ -245,7 +274,7 @@ The project plan spans execution Plans. See `{base}/guides/roadmap.md` for creat
 3. Report a concise summary to the user:
    - Hub Web UI URL: `{base}`
    - Project `slug`, Plan `key` & status, Subplan count, Ticket count & tier breakdown (`T1`/`T2`/`T3`/`T4`), and which tickets are immediately unblocked (`ready`) vs waiting on preconditions.
-4. **STOP HERE — DO NOT WRITE OR EDIT APPLICATION CODE.** Hand off execution to Worker models using `{base}/guides/worker.md`.
+4. **STOP HERE — DO NOT WRITE OR EDIT APPLICATION CODE.** Hand off execution using the [worker guide]({guide_url(base, "worker", project_slug)}).
 """
 
 
@@ -257,10 +286,12 @@ def render_worker_guide(
 ) -> str:
     """Render the URL-only Worker Model guide with live hub URL interpolation."""
     base = hub_url.rstrip("/")
-    slug = (project_slug or "").strip() or "<project_slug>"
+    slug = _encoded_project(project_slug) or "<project_slug>"
     tiers_table = _format_tiers_table(tiers)
 
     return f"""# the-ticket — Worker Model Guide (Dev · QA · Alignment)
+
+[Documentation hub]({guide_url(base, "index", project_slug)})
 
 **Hub Base URL:** `{base}`
 
@@ -270,8 +301,8 @@ def render_worker_guide(
 
 1. **Universal zero-install path (local or remote):** Use direct HTTP REST calls against `{base}/api/...` (no local clone or CLI install of `the-ticket` required). If the `the-ticket` MCP server is connected, MCP equivalents are noted inline.
 2. **Never guess your model or effort:** Always pass your real `(model, effort)` pair (or an explicit `tier_override` if the user told you one). If `prime` returns `"ok": false`, STOP and report `identity.reason` and `instructions` to the user.
-3. **Strict tier matching:** Only claim work returned in YOUR queues. Never claim a ticket assigned to another tier (even a lower tier). `Alignment` and `Planning` require the project's top tier (default `T4`).
-4. **Use ONE stable `session_id` per run:** Send the same `session_id` (e.g. `"worker-<short-id>"`) on `prime`, `claim`, criterion checks, `submit-*`, and `stop-work`. For **QA**, always use a fresh session — the self-QA guard blocks a Dev session from QA'ing its own code.
+3. Only claim eligible items within the user's request. Dev and QA require an exact tier match. Alignment and planning require the project's minimum planning tier (default `T4`).
+4. Replace the sample session names throughout with one unique `session_id` for this run. Use it unchanged on `prime`, `claim`, criterion checks, `submit-*` and `stop-work`. QA must run independently. Never change session IDs to review your own work.
 5. **Claim & lock BEFORE editing:** Never touch repository code until the hub accepts your claim and returns an active `lease`.
 6. **Exit cleanly if no eligible work exists for your tier:** Do not invent work, bypass locks, or work on another tier's tickets.
 
@@ -289,7 +320,7 @@ def render_worker_guide(
 
 Tickets may include `milestone_key` and `milestone_title`. Read `GET {base}/api/projects/{slug}/project-plan`
 for product goals and work package progress. Milestones do not change eligibility or the claim rules.
-See `{base}/guides/roadmap.md` for details.
+See the [roadmap guide]({guide_url(base, "roadmap", project_slug)}) for details.
 
 Call `prime` with your `(model, effort)` (or `"tier_override": "T2"` if explicitly assigned a tier):
 
@@ -306,10 +337,10 @@ Call `prime` with your `(model, effort)` (or `"tier_override": "T2"` if explicit
 ### Decide What To Do Next
 1. If `"ok": false`: STOP and show the user `identity.reason` and `instructions` (unmapped `(model, effort)` pairs are automatically logged in the hub's **Model Matrix** UI for 1-click assignment).
 2. Inspect `next_action` and `queues` (priority order: **Alignment > QA > Dev (Rework before Ready) > Planning**).
-3. **If `next_action` is `null`** (no eligible items in `alignment`, `qa`, or `dev` for your tier):
+3. **If `next_action` is `null` or its stage is `planning`**, there is no eligible worker task for your tier.
    - Note any items in `other_tiers_waiting`, `queues.qa_self_blocked`, or `in_progress`.
    - Report your resolved tier (`identity.tier_code`) and a short status summary to the user, then **EXIT CLEANLY** without editing any files.
-   - *(Note: If only `queues.planning` has items and you were asked to act as a worker, either report the pending plan or follow `{base}/guides/seeding.md` if explicitly asked to plan.)*
+   - If explicitly asked to plan, use the [planning guide]({guide_url(base, "seeding", project_slug)}) and reuse the pending plan key.
 
 ---
 
@@ -329,7 +360,7 @@ Call `prime` with your `(model, effort)` (or `"tier_override": "T2"` if explicit
    }}
    ```
    - Read the returned `playbook.content_md`, `ticket` (`description_md`, `acceptance_criteria`, `file_hints`), and `context` (`plan`, `subplan.interfaces_md`, `recent_handoffs` including any prior QA failure repros, and `comments`). Save `lease.id`.
-2. **Renew lease on long tasks (>15 min):**
+2. **Renew the lease before `lease.expires_at` on long tasks.** This applies to every stage.
    - **HTTP:** `POST {base}/api/leases/<lease_id>/heartbeat` *(MCP: `ticket_heartbeat`)*
    ```json
    {{ "extend_minutes": 30 }}
@@ -421,7 +452,7 @@ Call `prime` with your `(model, effort)` (or `"tier_override": "T2"` if explicit
      "session_id": "align-worker-1"
    }}
    ```
-   - Read `original_plan`, `child_tickets` (with Dev & QA reports), and `playbooks.alignment`. Audit integrated reality against the original plan's goals, non-goals, and acceptance criteria.
+   - Read `original_plan`, `child_tickets` (with Dev & QA reports), and `playbook.content_md` (also under `playbooks.alignment.content_md`). Audit integrated reality against the original plan's goals, non-goals, and acceptance criteria.
 2. **Submit alignment verdict:**
    - **HTTP:** `POST {base}/api/projects/{slug}/alignment/<entity_type>/<entity_key>/submit` *(MCP: `ticket_submit_alignment`)*
    - **Aligned:**
@@ -499,5 +530,5 @@ Call `prime` with your `(model, effort)` (or `"tier_override": "T2"` if explicit
 
 {tiers_table}
 
-*Need to seed a brand-new plan instead of working tickets? See `{base}/guides/seeding.md`.*
+*For a new plan, see the [planning guide]({guide_url(base, "seeding", project_slug)}).*
 """

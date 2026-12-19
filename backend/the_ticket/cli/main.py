@@ -354,6 +354,7 @@ def work_cmd(
 def plan_create(
     title: str = typer.Option(..., "--title"),
     request: str = typer.Option("", "--request", "-q", help="Raw goal / problem statement"),
+    milestone: str | None = typer.Option(None, "--milestone", help="Link to a milestone without a plan (key or ID)"),
     repo: str | None = typer.Option(None, "--repo", "-r"),
     project: str | None = typer.Option(None, "--project", "-p"),
     require_plan_approval: bool | None = typer.Option(None, "--require-plan-approval/--no-plan-approval"),
@@ -371,6 +372,7 @@ def plan_create(
             project_ref=project,
             title=title,
             raw_request=request,
+            milestone_ref=milestone,
             gate_overrides=overrides,
         )
         _emit(plan, as_json=as_json)
@@ -469,7 +471,7 @@ def create_ticket_cmd(
     try:
         draft = TicketDraftInput(
             title=title,
-            milestone_ref=milestone,
+            **({"milestone_ref": milestone} if milestone is not None else {}),
             description_md=description,
             acceptance_criteria=criterion,
             file_hints=file_hint,
@@ -992,6 +994,7 @@ def serve_cmd(
     if db:
         os.environ["THE_TICKET_DB"] = db
     console.print(f"[bold green]the-ticket hub[/bold green] listening on [cyan]http://{host}:{port}[/cyan]")
+    console.print(f"Documentation hub  [cyan]http://{host}:{port}/guides/index.md[/cyan]")
     uvicorn.run("the_ticket.api.app:create_app", factory=True, host=host, port=port, reload=reload)
 
 

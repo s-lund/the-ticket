@@ -42,6 +42,13 @@ export function BoardView({
   const [milestoneId, setMilestoneId] = useState("");
   const milestones = board.project_plan.milestones;
   const filterMilestone = milestoneId === "unassigned" || milestones.some((m) => m.id === milestoneId) ? milestoneId : "";
+  const visiblePlans = useMemo(() => {
+    if (!filterMilestone) return board.plans;
+    const parents = new Set(board.tickets
+      .filter(t => (t.milestone_id || "unassigned") === filterMilestone)
+      .map(t => t.plan_id));
+    return board.plans.filter(p => (p.milestone_id || "unassigned") === filterMilestone || parents.has(p.id));
+  }, [board.plans, board.tickets, filterMilestone]);
   const [search, setSearch] = useState("");
   const [draggedKey, setDraggedKey] = useState<string | null>(null);
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
@@ -64,11 +71,11 @@ export function BoardView({
 
   const planningPlans = useMemo(
     () =>
-      board.plans.filter((p) => {
+      visiblePlans.filter((p) => {
         if (filterPlanId && p.id !== filterPlanId) return false;
         return ["needs_plan", "planning", "awaiting_plan_approval"].includes(p.status);
       }),
-    [board.plans, filterPlanId]
+    [visiblePlans, filterPlanId]
   );
 
   const alignmentItems = useMemo(() => {
@@ -76,7 +83,7 @@ export function BoardView({
       | { kind: "plan"; plan: Plan }
       | { kind: "subplan"; plan: Plan; subplan: Subplan }
     > = [];
-    for (const plan of board.plans) {
+    for (const plan of visiblePlans) {
       if (filterPlanId && plan.id !== filterPlanId) continue;
       if (["ready_for_alignment", "in_alignment", "awaiting_final_approval"].includes(plan.status)) {
         items.push({ kind: "plan", plan });
@@ -89,7 +96,7 @@ export function BoardView({
       }
     }
     return items;
-  }, [board.plans, filterPlanId, filterSubplanId]);
+  }, [visiblePlans, filterPlanId, filterSubplanId]);
 
   const readyTickets = useMemo(() => {
     const priority: Record<string, number> = { blocked_human: 0, rework: 1, ready: 2, draft: 3 };
@@ -117,15 +124,16 @@ export function BoardView({
 
   const quickAddPlan = useMemo(() => {
     if (filterPlanId) {
-      const match = board.plans.find((p) => p.id === filterPlanId && p.status !== "done");
+      const match = visiblePlans.find((p) => p.id === filterPlanId && p.status !== "done");
       if (match) return match;
     }
     return (
-      board.plans.find((p) => ["active", "awaiting_plan_approval", "ready_for_alignment"].includes(p.status)) ||
-      board.plans.find((p) => p.status !== "done" && p.status !== "archived") ||
+      visiblePlans.find((p) => p.milestone_id === filterMilestone && p.status !== "done") ||
+      visiblePlans.find((p) => ["active", "awaiting_plan_approval", "ready_for_alignment"].includes(p.status)) ||
+      visiblePlans.find((p) => p.status !== "done" && p.status !== "archived") ||
       null
     );
-  }, [board.plans, filterPlanId]);
+  }, [visiblePlans, filterPlanId, filterMilestone]);
 
   async function handleQuickStartWork(ticketKey: string) {
     setBoardError(null);
@@ -188,7 +196,7 @@ export function BoardView({
             className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200"
           >
             <Layers className="h-3.5 w-3.5 text-indigo-500" />
-            Active Plans ({board.plans.length})
+            Plans ({visiblePlans.length})
             {stripExpanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
           </button>
 
@@ -196,10 +204,14 @@ export function BoardView({
           <div className="flex items-center gap-2 flex-wrap">
             {milestones.length > 0 && (
               <select
-                aria-label="Filter tickets by milestone"
+                aria-label="Filter plans and tickets by milestone"
                 value={filterMilestone}
-                onChange={(e) => setMilestoneId(e.target.value)}
-                className="max-w-48 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs"
+                onChange={(e) => {
+                  setFilterPlanId(null);
+                  setFilterSubplanId(null);
+                  setMilestoneId(e.target.value);
+                }}
+                className="max-w-60 truncate rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
               >
                 <option value="">All milestones</option>
                 <option value="unassigned">Unassigned</option>
@@ -280,7 +292,9 @@ export function BoardView({
                 </button>
               </div>
             ) : (
-              board.plans.map((plan) => {
+              !visiblePlans.length ? (
+                <p className="p-3 text-xs text-slate-500">No plans match this milestone filter.</p>
+              ) : visiblePlans.map((plan) => {
                 const pct =
                   plan.ticket_total > 0 ? Math.round((plan.ticket_qa_passed / plan.ticket_total) * 100) : 0;
                 const isSelected = filterPlanId === plan.id && !filterSubplanId;
@@ -298,8 +312,15 @@ export function BoardView({
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 mb-1.5">
-                      <span className="font-mono text-[11px] font-bold text-slate-500">{plan.key}</span>
-                      <PlanStatusPill status={plan.status} />
+                      <span className="font-mono text-[11px] font-bold text-slate-500 shrink-0 whitespace-nowrap">{plan.key}</span>
+                      {plan.milestone_key && (
+                        <span className="min-w-0 flex-1 truncate text-[11px] font-semibold text-indigo-600 dark:text-indigo-400" title={plan.milestone_title || ""}>
+                          {plan.milestone_key} · {plan.milestone_title}
+                        </span>
+                      )}
+                      <span className="shrink-0">
+                        <PlanStatusPill status={plan.status} />
+                      </span>
                     </div>
                     <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                       {plan.title}
@@ -450,7 +471,7 @@ export function BoardView({
             headerAction={
               quickAddPlan && onAddTicketForPlan ? (
                 <button
-                  onClick={() => onAddTicketForPlan(quickAddPlan, milestones.find((m) => m.id === filterMilestone)?.key)}
+                  onClick={() => onAddTicketForPlan(quickAddPlan, filterMilestone === "unassigned" ? "" : milestones.find((m) => m.id === filterMilestone)?.key)}
                   title={`Add ticket to ${quickAddPlan.key}`}
                   aria-label="Add ticket"
                   className="rounded-lg p-1 text-slate-500 hover:bg-white dark:hover:bg-slate-800 hover:text-indigo-600 transition-colors"

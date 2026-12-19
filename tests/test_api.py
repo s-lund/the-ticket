@@ -9,6 +9,56 @@ from fastapi.testclient import TestClient
 from the_ticket.api.app import create_app
 
 
+def test_standalone_ticket_uses_same_subplan_field_as_plan_drafts(db_path: Path, project: dict) -> None:
+    client = TestClient(create_app(db_path))
+    base = f"/api/projects/{project['slug']}"
+    plan = client.post(base + "/plans", json={"title": "Reports"}).json()
+    draft = {"title": "Export", "acceptance_criteria": ["Can export CSV"]}
+    submitted = client.post(base + f"/plans/{plan['key']}/submit", json={
+        "tier": "T4", "session_id": "planner", "spec_md": "Build reports",
+        "subplans": [{"ref": "api", "title": "API"}, {"ref": "ui", "title": "UI"}],
+        "tickets": [{**draft, "subplan_ref": "api"}],
+    }).json()
+    first, second = submitted["plan"]["subplans"]
+    body = {"plan_ref": plan["key"], "draft": {**draft, "subplan_ref": second["key"]}}
+    path = base + "/tickets"
+    conflict = client.post(path, json={**body, "subplan_ref": first["key"]})
+    assert conflict.status_code == 422 and conflict.json()["error"] == "validation_error"
+    assert len(client.get(base + "/board").json()["tickets"]) == 1
+    for payload in (body, {**body, "subplan_ref": second["id"]}, {**body, "draft": draft, "subplan_ref": second["key"]}):
+        created = client.post(path, json=payload)
+        assert created.status_code == 201 and created.json()["subplan_id"] == second["id"]
+
+
+def test_api_error_contract_and_project_config(db_path: Path, project: dict) -> None:
+    client = TestClient(create_app(db_path))
+    base = f"/api/projects/{project['slug']}"
+    malformed = client.post(base + "/tickets", json={"plan_ref": "PLN-1"})
+    assert malformed.json()["detail"][0]["loc"] == ["body", "draft"]
+    assert "draft" in malformed.json()["message"]
+    for response in (
+        malformed,
+        client.get(base + "/work?stage=wrong"),
+        client.post(base + "/milestones", json={"title": "  "}),
+        client.post(base + "/plans", json={"title": ""}),
+        client.patch(base, json={"config": {"lease_ttl_minutes": "invalid"}}),
+        client.post("/api/projects", json={
+            "name": "Bad tier", "repo_path": "https://example.org/bad", "config": {"min_planning_tier_code": "T9"},
+        }),
+    ):
+        assert response.status_code == 422
+        assert response.json()["error"] == "validation_error" and response.json()["message"]
+    for method in ("get", "post"):
+        missing = client.request(method, "/api/nonexistent")
+        assert missing.status_code == 404 and missing.json()["error"] == "not_found"
+    wrong_method = client.post(base + "/board")
+    assert wrong_method.status_code == 405 and wrong_method.json()["error"] == "method_not_allowed"
+    assert "GET" in wrong_method.headers["allow"]
+    client.patch(base, json={"config": {"require_plan_approval": True}})
+    updated = client.patch(base, json={"config": {"lease_ttl_minutes": 15}}).json()
+    assert updated["config"]["require_plan_approval"] and updated["config"]["lease_ttl_minutes"] == 15
+
+
 def test_api_projects_plans_matrix_and_playbooks(tmp_path: Path) -> None:
     db = tmp_path / "api.db"
     repo = tmp_path / "web-repo"

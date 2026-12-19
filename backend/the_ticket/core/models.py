@@ -147,6 +147,11 @@ class ProjectPlanInput(BaseModel, extra="forbid"):
 
 
 class MilestoneUpdate(BaseModel, extra="forbid"):
+    plan_ref: NonBlank | None = Field(
+        default=None,
+        description="Link an execution plan by key or ID. Newly linked plans bring their unassigned tickets "
+                    "unless ticket_refs is supplied. Null unlinks the plan and keeps the tickets.",
+    )
     # These fields can be omitted from PATCH but cannot be cleared with JSON null.
     title: NonBlank | SkipJsonSchema[None] = None
     description_md: str | SkipJsonSchema[None] = None
@@ -164,7 +169,7 @@ class MilestoneUpdate(BaseModel, extra="forbid"):
     def validate_changes(self) -> MilestoneUpdate:
         if not self.model_fields_set:
             raise ValueError("Provide at least one milestone field.")
-        for field in self.model_fields_set - {"target_date"}:
+        for field in self.model_fields_set - {"target_date", "plan_ref"}:
             if getattr(self, field) is None:
                 raise ValueError(f"{field} cannot be null.")
         return self
@@ -177,6 +182,10 @@ class MilestoneCreate(MilestoneUpdate):
 class Milestone(BaseModel):
     id: str
     project_id: str
+    plan_id: str | None
+    plan_key: str | None
+    plan_title: str | None
+    plan_status: PlanStatus | None
     key: str
     title: str
     description_md: str
@@ -212,7 +221,9 @@ class SubplanDraftInput(BaseModel):
 class TicketDraftInput(BaseModel):
     ref: str | None = None
     subplan_ref: str | None = None
-    milestone_ref: NonBlank | None = Field(default=None, description="Optional project milestone key (MS-1) or ID.")
+    milestone_ref: NonBlank | None = Field(
+        default=None, description="Milestone key or ID. Omit to inherit the plan's milestone, or send null to leave unassigned."
+    )
     title: str
     description_md: str = ""
     acceptance_criteria: list[str] = Field(default_factory=list)

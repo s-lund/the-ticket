@@ -29,6 +29,7 @@ export function PlaybooksConnectView({ project }: { project: Project | null }) {
   const [snippets, setSnippets] = useState<HarnessSnippet[]>([]);
   const [selectedHarness, setSelectedHarness] = useState("antigravity");
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [manualCopy, setManualCopy] = useState<string | null>(null);
 
   const [scope, setScope] = useState<"global" | "project">("global");
   const [playbooks, setPlaybooks] = useState<Playbook[]>([]);
@@ -92,36 +93,38 @@ export function PlaybooksConnectView({ project }: { project: Project | null }) {
     document.body.appendChild(el);
     el.select();
     try {
-      document.execCommand("copy");
+      return document.execCommand("copy");
+    } catch {
+      return false;
     } finally {
       document.body.removeChild(el);
     }
   }
 
-  function copyText(id: string, text: string) {
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
-    } else {
-      fallbackCopy(text);
+  async function copyText(id: string, text: string) {
+    setManualCopy(null);
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // On plain HTTP (e.g. a LAN host) the Clipboard API may be unavailable.
+      if (!fallbackCopy(text)) {
+        setManualCopy(text);
+        return;
+      }
     }
     setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1800);
+    setTimeout(() => setCopiedId(current => current === id ? null : current), 1800);
   }
 
-  const hubOrigin =
-    typeof window !== "undefined" && window.location.origin
-      ? window.location.origin.replace(/\/$/, "")
-      : "http://127.0.0.1:4242";
-  const seedingGuideUrl = `${hubOrigin}/guides/seeding.md`;
-  const workerGuideUrl = `${hubOrigin}/guides/worker.md`;
-
-  const seedingPrompt = project
-    ? `Read ${seedingGuideUrl} and follow it to seed our plan into project "${project.slug}" on the-ticket.\nDecompose into Subplans/Tickets with T1–T4 tiers, preconditions, and acceptance criteria, verify the board, and stop without writing code.`
-    : `Read ${seedingGuideUrl} and follow it to register the project (if needed) and seed our plan into the-ticket.\nDecompose into Subplans/Tickets with T1–T4 tiers, preconditions, and acceptance criteria, verify the board, and stop without writing code.`;
-
-  const workerPrompt = project
-    ? `Read ${workerGuideUrl} and follow it to check for eligible work in project "${project.slug}" matching your (model, effort) tier.\nClaim and complete one matching Dev, QA, or Alignment item with full proof, or exit cleanly if nothing matches your tier.`
-    : `Read ${workerGuideUrl} and follow it to check for eligible work matching your (model, effort) tier.\nClaim and complete one matching Dev, QA, or Alignment item with full proof, or exit cleanly if nothing matches your tier.`;
+  const guide = new URL("guides/index.md", document.baseURI);
+  if (project) guide.searchParams.set("project", project.slug);
+  const guideUrl = guide.href;
+  guide.searchParams.set("format", "text");
+  const examples = [
+    { id: "board", icon: BookOpen, label: "Board summary", task: "Summarize open tickets and explain what is blocking them. Leave the board unchanged." },
+    { id: "seeding", icon: Compass, label: "Planning", task: "Break my request into a plan with tiered tickets, prerequisites and acceptance criteria. Verify the board and stop before coding." },
+    { id: "worker", icon: Wrench, label: "Worker", task: "Claim and complete one eligible Dev, QA or alignment task with evidence. If nothing matches your tier, report that and stop." },
+  ];
 
   const currentHarness = snippets.find((s) => s.id === selectedHarness) || snippets[0];
   const currentPlaybook = playbooks.find((p) => p.stage_key === activeStage);
@@ -132,7 +135,7 @@ export function PlaybooksConnectView({ project }: { project: Project | null }) {
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">Playbooks &amp; Agent Connect</h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Connect external coding agents in 30 seconds and customize the self-teaching playbooks served on claim.
+            Share a task with an agent or edit the instructions it receives when it claims work.
           </p>
         </div>
 
@@ -145,7 +148,7 @@ export function PlaybooksConnectView({ project }: { project: Project | null }) {
                 : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
             }`}
           >
-            <Plug className="h-3.5 w-3.5" /> Connect Harnesses
+            <Plug className="h-3.5 w-3.5" /> Connect agents
           </button>
           <button
             onClick={() => setSubTab("playbooks")}
@@ -162,60 +165,61 @@ export function PlaybooksConnectView({ project }: { project: Project | null }) {
 
       {subTab === "connect" && (
         <div className="space-y-6">
-          {/* One-Click URL-Only Model Handover Prompts */}
-          <section className="space-y-3">
-            <div className="flex items-start justify-between gap-3 flex-wrap">
-              <div>
-                <div className="flex items-center gap-2">
-                  <Globe className="h-4 w-4 text-indigo-500" />
-                  <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                    One-Click Model Handover Prompts (URL-Only · Local or Remote)
-                  </h2>
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Hand any coding model a 2-line prompt with a single hub URL — no local repo clone or filesystem paths needed.
-                </p>
-              </div>
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold border ${
-                  project
-                    ? "bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800"
-                    : "bg-slate-100 dark:bg-slate-900 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-800"
-                }`}
-              >
-                {project ? `Project pre-filled: ${project.slug}` : "No project selected yet"}
-              </span>
+          {manualCopy && (
+            <label className="block text-xs font-medium" role="alert">
+              Clipboard access is unavailable. Copy the selected text manually.
+              <textarea
+                autoFocus readOnly value={manualCopy} onFocus={event => event.target.select()}
+                className="mt-2 block w-full rounded-lg border border-slate-300 p-2 font-mono dark:border-slate-700"
+              />
+            </label>
+          )}
+          <section data-testid="documentation-hub" className="space-y-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5">
+            <div>
+              <h2 className="flex items-center gap-2 text-sm font-bold text-slate-900 dark:text-slate-100">
+                <Globe className="h-4 w-4 text-indigo-500" /> Documentation hub
+              </h2>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Send this link with any ticketing request.{" "}
+                {project ? <>It includes the project <strong>{project.slug}</strong>.</> : "The guide explains how to find or register a project."}
+                {" "}For remote agents, open the hub at an address they can reach.
+              </p>
             </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <HandoverPromptCard
-                testId="handover-seeding"
-                title="Seeding / Planning Model"
-                badge="Architect · Stops Before Coding"
-                badgeClassName="bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800"
-                subtitle="Registers the project if needed, creates & claims a Plan, reads live playbooks, submits the full Subplan/Ticket/Precondition DAG, and stops without writing code."
-                icon={<Compass className="h-4 w-4 text-amber-500" />}
-                guideUrl={seedingGuideUrl}
-                prompt={seedingPrompt}
-                copiedPrompt={copiedId === "handover-seeding-prompt"}
-                copiedUrl={copiedId === "handover-seeding-url"}
-                onCopyPrompt={() => copyText("handover-seeding-prompt", seedingPrompt)}
-                onCopyUrl={() => copyText("handover-seeding-url", seedingGuideUrl)}
-              />
-              <HandoverPromptCard
-                testId="handover-worker"
-                title="Worker Model"
-                badge="Dev · QA · Alignment"
-                badgeClassName="bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
-                subtitle="Calls prime with its (model, effort) tier, respects strict tier matching, claims/locks one item before editing, checks off every criterion, submits proof, or exits cleanly."
-                icon={<Wrench className="h-4 w-4 text-emerald-500" />}
-                guideUrl={workerGuideUrl}
-                prompt={workerPrompt}
-                copiedPrompt={copiedId === "handover-worker-prompt"}
-                copiedUrl={copiedId === "handover-worker-url"}
-                onCopyPrompt={() => copyText("handover-worker-prompt", workerPrompt)}
-                onCopyUrl={() => copyText("handover-worker-url", workerGuideUrl)}
-              />
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <a
+                href={guide.href}
+                target="_blank"
+                rel="noreferrer"
+                className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-xs text-indigo-600 hover:underline dark:border-slate-800 dark:bg-slate-950 dark:text-indigo-400"
+              >
+                <Link2 className="h-4 w-4 shrink-0" />
+                <span className="break-all">{guideUrl}</span>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+              </a>
+              <button
+                onClick={() => copyText("hub", guideUrl)}
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+              >
+                {copiedId === "hub" ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                {copiedId === "hub" ? "Copied link" : "Copy link"}
+              </button>
+            </div>
+            <div className="grid gap-3 md:grid-cols-3">
+              {examples.map(({ id, icon: Icon, label, task }) => (
+                <div key={id} data-testid={`handover-${id}`} className="flex flex-col gap-2 rounded-xl bg-slate-50 p-3 dark:bg-slate-950">
+                  <h3 className="inline-flex items-center gap-1.5 text-xs font-semibold">
+                    <Icon className="h-3.5 w-3.5 text-indigo-500" /> {label}
+                  </h3>
+                  <p className="flex-1 text-xs leading-relaxed text-slate-600 dark:text-slate-400">{task}</p>
+                  <button
+                    onClick={() => copyText(id, `Read ${guideUrl}\n${task}`)}
+                    className="inline-flex items-center gap-1.5 self-start text-xs font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                  >
+                    {copiedId === id ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                    {copiedId === id ? "Copied prompt" : "Copy prompt with link"}
+                  </button>
+                </div>
+              ))}
             </div>
           </section>
 
@@ -375,84 +379,6 @@ export function PlaybooksConnectView({ project }: { project: Project | null }) {
           </div>
         </div>
       )}
-    </div>
-  );
-}
-
-function HandoverPromptCard({
-  testId,
-  title,
-  badge,
-  badgeClassName,
-  subtitle,
-  icon,
-  guideUrl,
-  prompt,
-  copiedPrompt,
-  copiedUrl,
-  onCopyPrompt,
-  onCopyUrl,
-}: {
-  testId: string;
-  title: string;
-  badge: string;
-  badgeClassName: string;
-  subtitle: string;
-  icon: React.ReactNode;
-  guideUrl: string;
-  prompt: string;
-  copiedPrompt: boolean;
-  copiedUrl: boolean;
-  onCopyPrompt: () => void;
-  onCopyUrl: () => void;
-}) {
-  return (
-    <div
-      data-testid={testId}
-      className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col shadow-2xs"
-    >
-      <div className="px-4 py-3.5 border-b border-slate-100 dark:border-slate-800 space-y-2">
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0 flex-wrap">
-            {icon}
-            <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">{title}</h3>
-            <span className={`rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badgeClassName}`}>
-              {badge}
-            </span>
-          </div>
-          <button
-            onClick={onCopyPrompt}
-            className="shrink-0 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors"
-          >
-            {copiedPrompt ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-            {copiedPrompt ? "Copied Prompt" : "Copy Prompt"}
-          </button>
-        </div>
-        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">{subtitle}</p>
-        <div className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 px-2.5 py-1.5">
-          <a
-            href={guideUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 text-[11px] font-mono text-indigo-600 dark:text-indigo-400 hover:underline truncate"
-            title={guideUrl}
-          >
-            <Link2 className="h-3 w-3 shrink-0" />
-            <span className="truncate">{guideUrl}</span>
-            <ExternalLink className="h-3 w-3 shrink-0 opacity-75" />
-          </a>
-          <button
-            onClick={onCopyUrl}
-            className="shrink-0 inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-0.5 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
-          >
-            {copiedUrl ? <Check className="h-3 w-3 text-emerald-500" /> : <Copy className="h-3 w-3" />}
-            {copiedUrl ? "Copied URL" : "Copy URL"}
-          </button>
-        </div>
-      </div>
-      <pre className="p-4 text-[11px] leading-relaxed font-mono bg-slate-950 text-slate-100 flex-1 whitespace-pre-wrap break-words">
-        <code>{prompt}</code>
-      </pre>
     </div>
   );
 }

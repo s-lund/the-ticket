@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -24,6 +25,110 @@ def _assert_no_local_paths(markdown: str) -> None:
     for pattern in LOCAL_PATH_PATTERNS:
         match = pattern.search(markdown)
         assert match is None, f"Found forbidden local filesystem path {match.group(0)!r} in guide"
+
+
+def test_documentation_hub_discovery_and_navigation(db_path: Path) -> None:
+    client = TestClient(create_app(db_path))
+    url = client.get("/api/health").json()["documentation_url"]
+    assert url == "http://testserver/guides/index.md"
+    index = client.get(url)
+    assert index.status_code == 200 and "<project_slug>" in index.text
+    _assert_no_local_paths(index.text)
+    for path in ("/guides", "/guides/", "/llms.txt"):
+        assert client.get(path, follow_redirects=False).text == index.text
+    assert url in client.get("/guides/missing.md").json()["hint"]
+    schema = client.get("/openapi.json").json()
+    assert "guides/index.md" in schema["info"]["description"]
+    assert "/guides/index.md" in schema["paths"]
+    assert "/{full_path}" not in schema["paths"]
+
+    headers = {
+        "x-forwarded-host": "tickets.example.com", "x-forwarded-proto": "https", "x-forwarded-prefix": "/hub",
+    }
+    base = "https://tickets.example.com/hub"
+    assert client.get("/api/health", headers=headers).json()["documentation_url"] == f"{base}/guides/index.md"
+    for guide in ("index", "seeding", "worker", "roadmap"):
+        path = f"/guides/{guide}.md"
+        responses = schema["paths"][path]["get"]["responses"]
+        assert set(responses["200"]["content"]) == {"text/markdown", "text/plain"}
+        assert "application/json" in responses["422"]["content"]
+        response = client.get(path, params={"project": "demo-app"}, headers=headers)
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("text/markdown")
+        assert response.headers["content-disposition"] == "inline"
+        assert response.headers["cache-control"] == "no-cache"
+        assert f"{base}/api/projects/demo-app/" in response.text
+        assert "<project_slug>" not in response.text and "testserver" not in response.text
+        if guide == "index":
+            for other in ("seeding", "worker", "roadmap"):
+                assert f"]({base}/guides/{other}.md?project=demo-app)" in response.text
+            assert f"{base}/openapi.json" in response.text
+            assert f"{base}/api/playbooks?project_ref=demo-app" in response.text
+        else:
+            assert f"]({base}/guides/index.md?project=demo-app)" in response.text
+        text = client.get(path, params={"project": "demo-app", "format": "text"}, headers=headers)
+        assert text.headers["content-type"].startswith("text/plain")
+        assert text.text == response.text
+        assert client.get(path, params={"format": "bogus"}).status_code == 422
+        escaped = client.get(path, params={"project": "a?b &c\n#link"}).text
+        assert "/api/projects/a%3Fb%20%26c%0A%23link/" in escaped
+        assert "?project=a%3Fb%20%26c%0A%23link" in escaped
+
+
+def test_hub_ticket_examples_run_as_written(db_path: Path, project: dict) -> None:
+    client = TestClient(create_app(db_path))
+    page = client.get("/guides/index.md", params={"project": project["slug"]}).text
+    for link in re.findall(r"\]\((http://testserver/[^)]+)\)", page):
+        assert client.get(link).status_code == 200, link
+    base = "/api/projects/demo-app"
+    client.post(base + "/plans", json={"title": "CSV exports"})
+    examples = re.findall(r"```http\n(.*?)\n```", page, flags=re.DOTALL)
+    assert len(examples) == 3
+    for example in examples:
+        request_line, body = example.split("\nContent-Type: application/json\n\n")
+        method, url = request_line.split()
+        response = client.request(method, url, json=json.loads(body))
+        assert response.is_success, response.text
+    detail = client.get(base + "/tickets/TKT-1").json()
+    assert detail["ticket"]["title"] == "Quote CSV fields containing commas"
+    assert detail["ticket"]["acceptance_criteria_total"] == 1
+    assert detail["comments"][0]["author_type"] == "agent"
+
+
+def test_documented_http_routes_exist_in_openapi(db_path: Path) -> None:
+    client = TestClient(create_app(db_path))
+    paths = client.get("/openapi.json").json()["paths"]
+    routes = {
+        re.compile(re.sub(r"\{[^}]+\}", "[^/]+", path)): methods
+        for path, methods in paths.items() if path.startswith("/api/")
+    }
+    for guide in ("index", "seeding", "worker", "roadmap"):
+        page = client.get(f"/guides/{guide}.md?project=demo-app").text
+        assert "<project-api>" not in page
+        examples = re.findall(r"(GET|POST|PATCH|PUT|DELETE) http://testserver(/api/[^\s`?]+)", page)
+        assert examples, guide
+        for method, path in examples:
+            assert any(pattern.fullmatch(path) and method.lower() in verbs for pattern, verbs in routes.items()), (
+                guide, method, path
+            )
+
+
+@pytest.mark.parametrize("endpoint", ["prime", "work"])
+def test_get_and_post_work_identity_parity(db_path: Path, project: dict, endpoint: str) -> None:
+    client = TestClient(create_app(db_path))
+    base = f"/api/projects/{project['slug']}"
+    client.post(base + "/plans", json={"title": "Reports"})
+    fields = {"tier": "T4", "session_id": "run-1", "branch_or_worktree": "feat/reports", "harness": "test"}
+    if endpoint == "work":
+        fields["stage"] = "planning"
+    path = f"{base}/{endpoint}"
+    response = client.get(path, params=fields).json()
+    assert response == client.post(path, json=fields).json()
+    assert response["ok"] and response["identity"]["branch_or_worktree"] == "feat/reports"
+    assert response["next_action"]["stage"] == "planning"
+    assert response["next_action"]["entity_type"] == "plan"
+    params = client.get("/openapi.json").json()["paths"][f"/api/projects/{{project_ref}}/{endpoint}"]["get"]["parameters"]
+    assert fields.keys() <= {param["name"] for param in params if param["in"] == "query"}
 
 
 def test_guide_endpoints_dynamic_base_url_and_no_local_paths(tmp_path: Path) -> None:
@@ -177,6 +282,7 @@ def test_remote_seeding_and_worker_full_http_lifecycle(
     )
     assert claimed_p.status_code == 200
     assert "planning" in claimed_p.json()["playbooks"]
+    assert claimed_p.json()["playbook"] == claimed_p.json()["playbooks"]["planning"]
     assert "sizing_rubric" in claimed_p.json()["playbooks"]
     plan_lease_id = claimed_p.json()["lease"]["id"]
 
@@ -256,6 +362,7 @@ def test_remote_seeding_and_worker_full_http_lifecycle(
     # 4. T2 worker lists dev work, tries start-work + stop-work, then claims TKT-1
     t2_dev = {"model": "claude-sonnet-5-5", "effort": "medium", "session_id": "dev-t2-1"}
     t2_work = client.post(f"/api/projects/{slug}/work", json={**t2_dev, "stage": "dev"})
+    assert t2_work.json()["next_action"]["entity_type"] == "ticket"
     assert t2_work.status_code == 200
     assert [t["key"] for t in t2_work.json()["queues"]["dev"]] == [t1_key]
 
@@ -344,6 +451,7 @@ def test_remote_seeding_and_worker_full_http_lifecycle(
         params={"tier": "T2", "session_id": "qa-t2-1", "stage": "qa"},
     )
     assert qa_list.status_code == 200
+    assert qa_list.json()["next_action"]["entity_type"] == "ticket"
     assert [t["key"] for t in qa_list.json()["queues"]["qa"]] == [t1_key]
 
     qa_claim = client.post(
@@ -367,12 +475,15 @@ def test_remote_seeding_and_worker_full_http_lifecycle(
 
     # 6. T4 worker aligns SUB-1 -> unlocks SUB-2 & TKT-2!
     align_t4 = {"model": "claude-opus-5-5", "effort": "high", "session_id": "align-1"}
+    action = client.post(f"/api/projects/{slug}/prime", json=align_t4).json()["next_action"]
+    assert (action["stage"], action["entity_type"], action["key"]) == ("alignment", "subplan", "SUB-1")
     sub1_claim = client.post(
         f"/api/projects/{slug}/alignment/subplan/SUB-1/claim",
         json=align_t4,
     )
     assert sub1_claim.status_code == 200
     assert sub1_claim.json()["playbooks"]["alignment"]["stage_key"] == "alignment"
+    assert sub1_claim.json()["playbook"] == sub1_claim.json()["playbooks"]["alignment"]
 
     sub1_done = client.post(
         f"/api/projects/{slug}/alignment/subplan/SUB-1/submit",

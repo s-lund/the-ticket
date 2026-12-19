@@ -7,12 +7,19 @@ import sqlite3
 from collections import defaultdict
 from typing import Any
 
-from the_ticket.core.models import NotFoundError, TicketStatus
+from the_ticket.core.models import NotFoundError, TicketDraftInput, TicketStatus
+
+
+_MILESTONES_WITH_PLAN = """
+    SELECT m.*, p.key AS plan_key, p.title AS plan_title, p.status AS plan_status
+    FROM milestones m LEFT JOIN plans p ON p.id = m.plan_id AND p.project_id = m.project_id
+    WHERE m.project_id = ?
+"""
 
 
 def get_milestone_row(conn: sqlite3.Connection, project_id: str, ref: str) -> sqlite3.Row:
     row = conn.execute(
-        "SELECT * FROM milestones WHERE project_id = ? AND (id = ? OR key = ? COLLATE NOCASE)",
+        _MILESTONES_WITH_PLAN + " AND (m.id = ? OR m.key = ? COLLATE NOCASE)",
         (project_id, ref, ref),
     ).fetchone()
     if row is None:
@@ -22,6 +29,17 @@ def get_milestone_row(conn: sqlite3.Connection, project_id: str, ref: str) -> sq
 
 def milestone_id(conn: sqlite3.Connection, project_id: str, ref: str | None) -> str | None:
     return get_milestone_row(conn, project_id, ref)["id"] if ref is not None else None
+
+
+def plan_milestone(conn: sqlite3.Connection, plan_id: str) -> sqlite3.Row | None:
+    return conn.execute("SELECT id, key, title FROM milestones WHERE plan_id = ?", (plan_id,)).fetchone()
+
+
+def draft_milestone_id(conn: sqlite3.Connection, plan: sqlite3.Row, draft: TicketDraftInput) -> str | None:
+    if "milestone_ref" in draft.model_fields_set:
+        return milestone_id(conn, plan["project_id"], draft.milestone_ref)
+    inherited = plan_milestone(conn, plan["id"])
+    return inherited["id"] if inherited else None
 
 
 def serialize_milestone(
@@ -60,7 +78,7 @@ def serialize_project_plan(conn: sqlite3.Connection, project: sqlite3.Row) -> di
     milestones = [
         serialize_milestone(conn, row, by_milestone[row["id"]])
         for row in conn.execute(
-            "SELECT * FROM milestones WHERE project_id = ? ORDER BY sort_order, created_at, rowid",
+            _MILESTONES_WITH_PLAN + " ORDER BY m.sort_order, m.created_at, m.rowid",
             (project["id"],),
         )
     ]

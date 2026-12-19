@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS project_plans (
 CREATE TABLE IF NOT EXISTS milestones (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    plan_id TEXT REFERENCES plans(id) ON DELETE SET NULL,
     key TEXT NOT NULL,
     title TEXT NOT NULL,
     description_md TEXT NOT NULL DEFAULT '',
@@ -318,6 +319,9 @@ class Database:
                 conn.execute("ALTER TABLE projects ADD COLUMN next_milestone_seq INTEGER NOT NULL DEFAULT 1")
             if not any(r["name"] == "milestone_id" for r in conn.execute("PRAGMA table_info(tickets)")):
                 conn.execute("ALTER TABLE tickets ADD COLUMN milestone_id TEXT REFERENCES milestones(id) ON DELETE SET NULL")
+            if not any(r["name"] == "plan_id" for r in conn.execute("PRAGMA table_info(milestones)")):
+                conn.execute("ALTER TABLE milestones ADD COLUMN plan_id TEXT REFERENCES plans(id) ON DELETE SET NULL")
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_milestones_plan ON milestones(plan_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_tickets_milestone ON tickets(milestone_id)")
             conn.execute("COMMIT")
         except Exception:

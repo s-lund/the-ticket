@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { CalendarDays, CheckCircle2, ChevronRight, Flag, Pencil, Plus, Trash2 } from "lucide-react";
+import { CalendarDays, CheckCircle2, ChevronRight, Flag, Layers, Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "../api";
+import { PlanStatusPill } from "../components/Badges";
 import { ModalFrame } from "../components/Modals";
 import type { BoardData, Milestone } from "../types";
 
@@ -9,6 +10,7 @@ type Editor = { kind: "project" } | { kind: "milestone"; milestone?: Milestone }
 const primary = "inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 px-4 py-2 text-xs font-semibold text-white disabled:opacity-50";
 const secondary = "inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800";
 const field = "block w-full mt-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-normal";
+const selectField = "w-full mt-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-normal";
 const panel = "rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xs";
 
 function Progress({ done, total }: { done: number; total: number }) {
@@ -26,8 +28,9 @@ function Progress({ done, total }: { done: number; total: number }) {
   );
 }
 
-export function RoadmapView({ board, onSelectTicket, onRefresh }: {
+export function RoadmapView({ board, onSelectPlan, onSelectTicket, onRefresh }: {
   board: BoardData;
+  onSelectPlan: (id: string) => void;
   onSelectTicket: (key: string) => void;
   onRefresh: () => void;
 }) {
@@ -93,18 +96,18 @@ export function RoadmapView({ board, onSelectTicket, onRefresh }: {
         {!plan.milestones.length && (
           <div className="text-center rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-8 text-sm text-slate-500 dark:text-slate-400">
             <Flag className="h-6 w-6 mx-auto mb-2 text-indigo-400" />
-            Create a milestone to group tickets from any plan into a work package.
+            Create a milestone to link an execution plan and track its tickets.
           </div>
         )}
         {plan.milestones.map((m) => (
-          <article key={m.id} className={`${panel} overflow-hidden`}>
+          <article key={m.id} id={m.id} tabIndex={-1} className={`${panel} scroll-mt-6 overflow-hidden focus-visible:outline-indigo-500`}>
             <div className="flex items-start gap-3 p-5">
               {m.status === "done" ? <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-500" /> : <Flag className="h-5 w-5 shrink-0 text-indigo-500" />}
               <div className="min-w-0 flex-1 grid items-center gap-3 sm:grid-cols-[1fr_12rem]">
                 <div className="min-w-0 break-words">
                   <div className="flex flex-wrap gap-2 items-center text-[11px] font-medium text-slate-500 dark:text-slate-400">
                     <span className="font-mono font-semibold">{m.key}</span>
-                    <span className="capitalize rounded-full bg-slate-100 dark:bg-slate-800 px-2 py-0.5">{m.status.replace("_", " ")}</span>
+                    <span className={`capitalize rounded-full px-2 py-0.5 ${m.status === "done" ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" : "bg-slate-100 dark:bg-slate-800"}`}>{m.status.replace("_", " ")}</span>
                     {m.target_date && <span className="inline-flex items-center gap-1"><CalendarDays className="h-3.5 w-3.5" /> Target {m.target_date}</span>}
                   </div>
                   <h3 className="font-semibold mt-1">{m.title}</h3>
@@ -112,14 +115,45 @@ export function RoadmapView({ board, onSelectTicket, onRefresh }: {
                 </div>
                 <Progress done={m.ticket_done} total={m.ticket_total} />
               </div>
-              <button className={secondary} aria-label={`Edit ${m.key}`} title="Edit milestone and tickets"
+              <button className={secondary} aria-label={`Edit ${m.key}`} title="Edit milestone, plan and tickets"
                 onClick={() => setEditor({ kind: "milestone", milestone: m })}>
                 <Pencil className="h-3.5 w-3.5" />
               </button>
             </div>
-            {m.ticket_total ? ticketList(m.ticket_keys) : (
-              <button className="px-5 pb-4 text-xs text-indigo-600 dark:text-indigo-400" onClick={() => setEditor({ kind: "milestone", milestone: m })}>
-                Assign tickets
+            {m.plan_id ? (
+              <button
+                onClick={() => onSelectPlan(m.plan_id!)}
+                className="flex items-center gap-3 w-full px-5 py-3.5 text-left border-t border-indigo-100 bg-indigo-50/60 hover:bg-indigo-100/70 dark:border-indigo-900 dark:bg-indigo-950/50 dark:hover:bg-indigo-950"
+              >
+                <Layers className="h-4 w-4 shrink-0 text-indigo-500" />
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-2 text-[10px] font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                    Execution plan <span className="font-mono text-xs">{m.plan_key}</span>
+                  </span>
+                  <span className="block text-sm font-semibold mt-0.5 break-words">{m.plan_title}</span>
+                </span>
+                {m.plan_status && <PlanStatusPill status={m.plan_status} />}
+                <span className="hidden sm:inline text-xs font-semibold text-indigo-600 dark:text-indigo-400">View plan</span>
+                <ChevronRight className="h-4 w-4 shrink-0 text-indigo-500" />
+              </button>
+            ) : (
+              <button className="flex w-full items-center gap-2 border-t border-slate-100 px-5 py-3 text-left text-xs font-semibold text-indigo-600 hover:bg-slate-50 dark:border-slate-800 dark:text-indigo-400 dark:hover:bg-slate-800/60"
+                onClick={() => setEditor({ kind: "milestone", milestone: m })}>
+                <Layers className="h-4 w-4" /> Link a plan
+              </button>
+            )}
+            {m.ticket_total > 0 ? (
+              <details className="group border-t border-slate-100 dark:border-slate-800" open={m.status !== "done" || plan.milestones.length === 1}>
+                <summary className="flex list-none cursor-pointer items-center gap-2 px-5 py-3 text-xs font-semibold hover:bg-slate-50 dark:hover:bg-slate-800">
+                  <ChevronRight className="h-4 w-4 text-slate-400 transition-transform group-open:rotate-90" />
+                  Tickets ({m.ticket_total})
+                </summary>
+                {ticketList(m.ticket_keys)}
+              </details>
+            ) : (
+              <button className="flex w-full items-center gap-2 border-t border-slate-100 px-5 py-3 text-left text-xs font-semibold text-indigo-600 hover:bg-slate-50 dark:border-slate-800 dark:text-indigo-400 dark:hover:bg-slate-800/60"
+                onClick={() => setEditor({ kind: "milestone", milestone: m })}>
+                <Plus className="h-3.5 w-3.5" /> Assign tickets
               </button>
             )}
           </article>
@@ -132,7 +166,7 @@ export function RoadmapView({ board, onSelectTicket, onRefresh }: {
         </section>
       )}
       <a className="inline-block text-xs text-indigo-600 dark:text-indigo-400 hover:underline" target="_blank" rel="noreferrer"
-        href={`/guides/roadmap.md?format=text&project=${encodeURIComponent(board.project.slug)}`}>Project plan and milestone API guide ↗</a>
+        href={new URL(`guides/roadmap.md?format=text&project=${encodeURIComponent(board.project.slug)}`, document.baseURI).href}>Project plan and milestone API guide ↗</a>
       {editor && <RoadmapEditor board={board} editor={editor} onClose={() => setEditor(null)} onRefresh={onRefresh} />}
     </div>
   );
@@ -152,13 +186,18 @@ function RoadmapEditor({ board, editor, onClose, onRefresh }: {
   const [goals, setGoals] = useState(plan.goals.join("\n"));
   const [target, setTarget] = useState(milestone?.target_date || "");
   const [order, setOrder] = useState(milestone?.sort_order.toString() || "");
+  const [linkedPlan, setLinkedPlan] = useState(milestone?.plan_key ?? "");
   const [selection, setSelection] = useState<Record<string, boolean>>({});
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const slug = board.project.slug;
-  // Keep incoming assignments from live updates unless the user changed that ticket here.
-  const selected = board.tickets.filter((t) => selection[t.key] ?? (t.milestone_id === milestone?.id));
+  // Preview the same defaults as the server. Keep live membership until explicitly changed.
+  const planChanged = linkedPlan !== (milestone?.plan_key ?? "");
+  const unassigned = board.tickets.filter(t => t.plan_key === linkedPlan && !t.milestone_id);
+  const selected = board.tickets.filter((t) => selection[t.key] ?? (
+    t.milestone_id === milestone?.id || (planChanged && t.plan_key === linkedPlan && !t.milestone_id)
+  ));
   const selectedKeys = new Set(selected.map((t) => t.key));
 
   async function save(remove = false) {
@@ -173,6 +212,7 @@ function RoadmapEditor({ board, editor, onClose, onRefresh }: {
         await api.saveMilestone(slug, milestone?.key, {
           title, description_md: description, target_date: target || null,
           sort_order: order === "" ? undefined : Number(order),
+          plan_ref: planChanged ? linkedPlan || null : undefined,
           ticket_refs: Object.keys(selection).length ? [...selectedKeys] : undefined,
         });
       }
@@ -207,6 +247,30 @@ function RoadmapEditor({ board, editor, onClose, onRefresh }: {
                 <input type="number" min={0} max={2147483647} required={!!milestone} placeholder="Last" className={field} value={order} onChange={(e) => setOrder(e.target.value)} />
               </label>
             </div>
+            <div className="space-y-1.5">
+              <label className="block">Execution plan
+                <select className={selectField} value={linkedPlan} onChange={(e) => setLinkedPlan(e.target.value)}>
+                  <option value="">No linked plan</option>
+                  {board.plans.map(p => {
+                    const taken = p.milestone_id && p.milestone_id !== milestone?.id;
+                    return <option key={p.id} value={p.key} disabled={!!taken}>
+                      {p.key} · {p.title}{taken ? ` (linked to ${p.milestone_key})` : ""}
+                    </option>;
+                  })}
+                </select>
+              </label>
+              <p className="font-normal leading-relaxed text-slate-500 dark:text-slate-400">
+                {linkedPlan
+                  ? `New ${linkedPlan} tickets default to this milestone. ${planChanged ? "Unassigned tickets are selected below. " : ""}Tickets in other milestones stay there unless selected.`
+                  : milestone?.plan_id ? "Unlinking the plan keeps the current tickets here." : "Link a plan to include its unassigned tickets."}
+              </p>
+              {unassigned.some(t => !selectedKeys.has(t.key)) && (
+                <button type="button" className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+                  onClick={() => setSelection({ ...selection, ...Object.fromEntries(unassigned.map(t => [t.key, true])) })}>
+                  Include all unassigned {linkedPlan} tickets ({unassigned.length})
+                </button>
+              )}
+            </div>
             {!!board.tickets.length && (
               <fieldset>
                 <legend>Tickets ({selected.length} selected)</legend>
@@ -219,6 +283,7 @@ function RoadmapEditor({ board, editor, onClose, onRefresh }: {
                         onChange={(e) => setSelection({ ...selection, [t.key]: e.target.checked })} />
                       <span className="font-mono text-slate-500 shrink-0">{t.key}</span>
                       <span className="flex-1">{t.title}</span>
+                      <span className="font-mono text-slate-500 shrink-0">{t.plan_key}</span>
                       {t.milestone_key && <span className="text-indigo-500">{t.milestone_key}</span>}
                     </label>
                   ))}
@@ -230,7 +295,7 @@ function RoadmapEditor({ board, editor, onClose, onRefresh }: {
         {error && <p role="alert" className="text-rose-600 dark:text-rose-400">{error}</p>}
         <div className="flex items-center justify-end gap-2">
           {milestone && <button type="button" className="mr-auto flex gap-1 items-center text-rose-600 dark:text-rose-400" disabled={busy}
-            onClick={() => { if (window.confirm(`Delete ${milestone.key}? Its tickets will remain on the board, unassigned.`)) save(true); }}>
+            onClick={() => { if (window.confirm(`Delete ${milestone.key}? Its plan and tickets will remain on the board, unassigned.`)) save(true); }}>
             <Trash2 className="h-3.5 w-3.5" /> Delete
           </button>}
           <button type="button" className={secondary} onClick={onClose}>Cancel</button>

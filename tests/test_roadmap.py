@@ -30,6 +30,102 @@ def client(db_path: Path, project: dict):
         yield http
 
 
+def test_link_completed_plan_preserves_work_and_other_assignments(client: TestClient, db_path: Path):
+    plans = BASE + "/plans"
+    plan = client.post(plans, json={"title": "Restructuring"}).json()
+    client.post(MILESTONES, json={"title": "Other"})
+    for draft in (DRAFT, {**DRAFT, "milestone_ref": "MS-1"}):
+        client.post(TICKETS, json={"plan_ref": plan["key"], "draft": draft})
+    client.patch(TICKETS + "/TKT-1/criteria/1", json={"checked": True, "evidence_note": "Verified"})
+    done = client.patch(TICKETS + "/TKT-1", json={"status": "done"}).json()
+    client.post(plans, json={"title": "Separate"})
+    client.post(TICKETS, json={"plan_ref": "PLN-2", "draft": DRAFT})
+
+    response = client.post(MILESTONES, json={"title": "R6", "plan_ref": "pln-1"})
+    assert response.status_code == 201
+    ms = response.json()
+    assert ms["plan_id"] == plan["id"] and ms["plan_key"] == plan["key"] and ms["plan_title"] == plan["title"]
+    assert ms["ticket_keys"] == ["TKT-1"] and ms["status"] == "done"
+    assert client.get(MILESTONES + "/MS-1").json()["ticket_keys"] == ["TKT-2"]
+    assert client.get(ROADMAP).json()["unassigned_ticket_keys"] == ["TKT-3"]
+    reopened = TestClient(create_app(db_path))
+    detail = reopened.get(plans + "/PLN-1").json()
+    assert detail["plan"]["milestone_key"] == "MS-2" and detail["plan"]["milestone_title"] == "R6"
+    assert ms["plan_status"] == detail["plan"]["status"]
+    assert detail["tickets"][0]["status"] == "done"
+    assert detail["tickets"][0]["acceptance_criteria"] == done["acceptance_criteria"]
+    assert any(e["event_type"] == "plan_milestone_changed" for e in detail["events"])
+    assert reopened.get(BASE + "/board").json()["project_plan"]["milestones"][1] == ms
+    assert client.patch(MILESTONES + "/MS-2", json={"title": "Revised"}).json()["plan_id"] == plan["id"]
+    assert client.delete(MILESTONES + "/MS-2").status_code == 200
+    detail = client.get(plans + "/PLN-1").json()
+    assert detail["plan"]["milestone_id"] is None and detail["tickets"][0]["milestone_key"] is None
+
+
+def test_plan_membership_is_atomic_scoped_and_explicit_tickets_win(client: TestClient):
+    plan = client.post(BASE + "/plans", json={"title": "Exports"}).json()
+    client.post(TICKETS, json={"plan_ref": plan["id"], "draft": DRAFT})
+    ms = client.post(MILESTONES, json={"title": "Release"}).json()
+    path = MILESTONES + "/" + ms["key"]
+    client.post("/api/projects", json={"name": "Other", "repo_path": "other"})
+    other = client.post("/api/projects/other/plans", json={"title": "Other project"}).json()
+    before = client.get(BASE + "/board").json()
+    assert client.patch(path, json={"plan_ref": other["id"]}).status_code == 404
+    assert client.patch(path, json={"plan_ref": "  "}).status_code == 422
+    assert client.patch(path, json={"plan_ref": plan["id"], "ticket_refs": ["missing"]}).status_code == 404
+    assert client.get(BASE + "/board").json() == before
+    linked = client.patch(path, json={"plan_ref": plan["id"], "ticket_refs": []}).json()
+    assert linked["plan_key"] == "PLN-1" and not linked["ticket_keys"]
+    assert client.patch(path, json={"plan_ref": "PLN-1"}).json()["ticket_keys"] == []
+    assert client.post(MILESTONES, json={"title": "Duplicate", "plan_ref": plan["id"]}).status_code == 409
+    assert client.post(BASE + "/plans", json={"title": "Duplicate", "milestone_ref": ms["id"]}).status_code == 409
+    assert client.patch(path, json={"plan_ref": None}).json()["plan_key"] is None
+    linked = client.patch(path, json={"plan_ref": plan["id"]}).json()
+    assert linked["ticket_keys"] == ["TKT-1"]
+    unlinked = client.patch(path, json={"plan_ref": None}).json()
+    assert unlinked["ticket_keys"] == linked["ticket_keys"] and unlinked["plan_id"] is None
+    assert client.get(BASE + "/plans/PLN-1").json()["plan"]["milestone_id"] is None
+
+
+def test_plan_milestone_default_across_ticket_creation_paths(client: TestClient):
+    ms = client.post(MILESTONES, json={"title": "Launch"}).json()
+    client.post(MILESTONES, json={"title": "Later"})
+    plan = client.post(BASE + "/plans", json={"title": "Reports", "milestone_ref": ms["id"]}).json()
+    assert plan["milestone_key"] == "MS-1"
+    submitted = client.post(BASE + "/plans/PLN-1/submit", json={
+        **PLANNER, "spec_md": "Reports",
+        "tickets": [DRAFT, {**DRAFT, "milestone_ref": None}, {**DRAFT, "milestone_ref": "MS-2"}],
+    }).json()
+    assert [t["milestone_key"] for t in submitted["tickets"]] == ["MS-1", None, "MS-2"]
+    for t in submitted["tickets"]:
+        path = TICKETS + "/" + t["key"]
+        client.patch(path + "/criteria/1", json={"checked": True})
+        client.patch(path, json={"status": "qa_passed"})
+    alignment = BASE + "/alignment/plan/PLN-1"
+    assert client.post(alignment + "/claim", json=PLANNER).status_code == 200
+    drift = client.post(alignment + "/submit", json={
+        **PLANNER, "outcome": "drift", "summary": "Missing report",
+        "drift_findings": ["No sales report"], "remediation_tickets": [DRAFT],
+    })
+    assert drift.status_code == 200
+    assert client.post(TICKETS, json={"plan_ref": "PLN-1", "draft": DRAFT}).json()["milestone_key"] == "MS-1"
+    assert client.get(MILESTONES + "/MS-1").json()["ticket_keys"] == ["TKT-1", "TKT-4", "TKT-5"]
+
+
+def test_upgrade_preserves_existing_milestone_membership(service: TicketHubService, db_path: Path, project: dict):
+    slug = project["slug"]
+    plan = service.create_plan(project_ref=slug, title="Existing")
+    ticket = service.create_ticket(project_ref=slug, plan_ref=plan["key"], draft=TicketDraftInput(**DRAFT))
+    service.create_milestone(slug, MilestoneCreate(title="Existing", ticket_refs=[ticket["key"]]))
+    with sqlite3.connect(db_path) as conn:
+        conn.executescript("DROP INDEX idx_milestones_plan; ALTER TABLE milestones DROP COLUMN plan_id;")
+    upgraded = TicketHubService(Database(db_path))
+    old = upgraded.get_milestone(slug, "MS-1")
+    assert old["plan_id"] is None and old["ticket_keys"] == [ticket["key"]]
+    with upgraded.db.read() as conn:
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
 def test_roadmap_progress_through_alignment_and_reopening(client: TestClient, db_path: Path):
     plan = client.get(ROADMAP).json()
     assert plan["created_at"] is None and plan["milestones"] == []
@@ -168,12 +264,17 @@ def test_roadmap_documentation_and_openapi(client: TestClient):
     })
     assert response.headers["content-type"].startswith("text/markdown")
     assert "PUT https://tickets.example.com/hub/api/projects/demo-app/project-plan" in response.text
-    assert "milestone_ref" in response.text and "ticket_refs" in response.text
+    assert "plan_ref" in response.text and "milestone_ref" in response.text and "ticket_refs" in response.text
+    assert "plan_ref" in client.get("/guides/index.md").text
+    assert "plan_ref" in client.get("/guides/seeding.md").text
     assert client.get("/guides/roadmap.md?format=text").headers["content-type"].startswith("text/plain")
     for guide in ["seeding", "worker"]:
         assert "/guides/roadmap.md" in client.get(f"/guides/{guide}.md").text
     schema = client.get("/openapi.json").json()
     assert "milestone_ref" in schema["components"]["schemas"]["TicketDraftInput"]["properties"]
+    assert "milestone_ref" in schema["components"]["schemas"]["PlanCreateBody"]["properties"]
+    assert "plan_ref" in schema["components"]["schemas"]["MilestoneCreate"]["properties"]
+    assert "plan_ref" in schema["components"]["schemas"]["MilestoneUpdate"]["properties"]
     assert "membership" in schema["paths"]["/api/projects/{project_ref}/milestones/{milestone_ref}"]["patch"]["description"]
 
 
@@ -209,5 +310,12 @@ def test_cli_mcp_and_http_share_roadmap(client: TestClient, db_path: Path, tmp_p
         assert updated == await call("ticket_get_milestone", milestone_key=other["key"])
         assert (await call("ticket_delete_milestone", milestone_key=other["key"]))["deleted"]
         assert client.get(ROADMAP).json()["unassigned_ticket_keys"] == ["TKT-1"]
+        linked = await call("ticket_update_milestone", milestone_key="MS-1", changes={"plan_ref": "PLN-1"})
+        assert linked["plan_key"] == "PLN-1" and linked["ticket_keys"] == ["TKT-1"]
+        assert cli("create", "--plan", "PLN-1", "--title", "Next", "-c", "Test")["milestone_key"] == "MS-1"
+        added = await call("ticket_create_ticket", plan_key="PLN-1", title="Fix", acceptance_criteria=["Fixed"])
+        assert added["milestone_key"] == "MS-1"
+        ms = await call("ticket_create_milestone", draft={"title": "Next"})
+        assert cli("plan", "create", "--title", "Next", "--milestone", ms["key"])["milestone_key"] == ms["key"]
 
     asyncio.run(exercise())

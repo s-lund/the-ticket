@@ -33,6 +33,7 @@ async function req<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 type MilestoneDraft = Pick<Milestone, "title" | "description_md" | "target_date"> & {
+  plan_ref?: string | null;
   sort_order?: number;
   ticket_refs?: string[];
 };
@@ -69,6 +70,7 @@ export const api = {
     body: {
       title: string;
       raw_request: string;
+      milestone_ref?: string;
       gate_overrides?: {
         require_plan_approval?: boolean | null;
         require_final_approval?: boolean | null;

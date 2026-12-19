@@ -68,6 +68,7 @@ function formatLiveEventSummary(ev: SseEventItem, currentBoard: BoardData | null
     milestone_updated: "Milestone updated",
     milestone_deleted: "Milestone deleted",
     ticket_milestone_changed: "Milestone changed",
+    plan_milestone_changed: "Plan milestone changed",
     planning_claimed: "Planning claimed",
     plan_submitted: "Plan submitted",
     plan_gates_updated: "Plan gates updated",
@@ -102,6 +103,20 @@ function formatLiveEventSummary(ev: SseEventItem, currentBoard: BoardData | null
 export default function App() {
   const [dark, setDark] = useState(() => localStorage.getItem("the-ticket-theme") === "dark");
   const [tab, setTab] = useState<TabId>("board");
+  const jumpTarget = useRef<string | null>(null);
+
+  function showLinkedItem(view: "plans" | "roadmap", id: string) {
+    jumpTarget.current = id;
+    setTab(view);
+  }
+
+  useEffect(() => {
+    if (!jumpTarget.current) return;
+    const target = document.getElementById(jumpTarget.current);
+    jumpTarget.current = null;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "start" });
+  }, [tab]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedSlug, setSelectedSlug] = useState<string | null>(
     () => localStorage.getItem("the-ticket-project")
@@ -529,6 +544,7 @@ export default function App() {
           <RoadmapView
             key={board.project.id}
             board={board}
+            onSelectPlan={(id) => showLinkedItem("plans", id)}
             onSelectTicket={setSelectedTicketKey}
             onRefresh={refreshAll}
           />
@@ -544,6 +560,7 @@ export default function App() {
         ) : (
           <PlansView
             board={board}
+            onSelectMilestone={(id) => showLinkedItem("roadmap", id)}
             onSelectTicket={(key) => setSelectedTicketKey(key)}
             onNewPlan={() => setShowNewPlan(true)}
             onAddTicketForPlan={(plan) => setTicketModal({ plan })}
@@ -565,6 +582,7 @@ export default function App() {
       {showNewPlan && activeProject && (
         <NewPlanModal
           projectSlug={activeProject.slug}
+          milestones={board?.project_plan.milestones || []}
           onClose={() => setShowNewPlan(false)}
           onCreated={refreshAll}
         />
