@@ -4,6 +4,7 @@ import { api } from "../api";
 import { PlanStatusPill } from "../components/Badges";
 import { ModalFrame } from "../components/Modals";
 import type { BoardData, Milestone } from "../types";
+import { milestoneHref } from "../utils/milestones";
 
 type Editor = { kind: "project" } | { kind: "milestone"; milestone?: Milestone };
 
@@ -87,8 +88,10 @@ export function RoadmapView({ board, onSelectPlan, onSelectTicket, onRefresh }: 
       </section>
 
       <section className="space-y-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-bold">Milestones</h2>
+          <a className="ml-auto inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
+            href={milestoneHref(board.project.slug)}>View all milestones <ChevronRight className="h-3.5 w-3.5" /></a>
           <button className={primary} onClick={() => setEditor({ kind: "milestone" })}>
             <Plus className="h-4 w-4" /> New milestone
           </button>
@@ -110,7 +113,11 @@ export function RoadmapView({ board, onSelectPlan, onSelectTicket, onRefresh }: 
                     <span className={`capitalize rounded-full px-2 py-0.5 ${m.status === "done" ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300" : "bg-slate-100 dark:bg-slate-800"}`}>{m.status.replace("_", " ")}</span>
                     {m.target_date && <span className="inline-flex items-center gap-1"><CalendarDays className="h-3.5 w-3.5" /> Target {m.target_date}</span>}
                   </div>
-                  <h3 className="font-semibold mt-1">{m.title}</h3>
+                  <h3 className="font-semibold mt-1">
+                    <a href={milestoneHref(board.project.slug, m.key)} className="hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline">
+                      {m.title} <ChevronRight className="inline h-4 w-4 text-indigo-500" />
+                    </a>
+                  </h3>
                   {m.description_md && <p className="text-xs whitespace-pre-wrap mt-1 text-slate-500 dark:text-slate-400">{m.description_md}</p>}
                 </div>
                 <Progress done={m.ticket_done} total={m.ticket_total} />
@@ -172,11 +179,12 @@ export function RoadmapView({ board, onSelectPlan, onSelectTicket, onRefresh }: 
   );
 }
 
-function RoadmapEditor({ board, editor, onClose, onRefresh }: {
+export function RoadmapEditor({ board, editor, onClose, onRefresh, onDeleted }: {
   board: BoardData;
   editor: Editor;
   onClose: () => void;
   onRefresh: () => void;
+  onDeleted?: () => void;
 }) {
   const plan = board.project_plan;
   const isProject = editor.kind === "project";
@@ -208,6 +216,7 @@ function RoadmapEditor({ board, editor, onClose, onRefresh }: {
         await api.putProjectPlan(slug, { title, overview_md: description, goals: goals.split("\n").map((s) => s.trim()).filter(Boolean) });
       } else if (remove && milestone) {
         await api.deleteMilestone(slug, milestone.key);
+        onDeleted?.();
       } else {
         await api.saveMilestone(slug, milestone?.key, {
           title, description_md: description, target_date: target || null,

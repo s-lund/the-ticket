@@ -45,8 +45,15 @@ Open [the board](http://127.0.0.1:4242) to register a project. For a trusted pri
 `uv run ticket serve --host 0.0.0.0 --port 4242` listens on all interfaces. The API has no built-in
 authentication. Limit access to trusted clients.
 
-**Roadmap** manages project goals and milestones. **Plans** manages requests, subplans and
-approvals. **Playbooks & Connect** also provides example prompts and optional local MCP setup.
+**Roadmap** manages project goals and milestones. Open **Milestones** to compare delivery dates
+and progress across the selected project. Filter by **Needs attention** to find overdue targets,
+blockers, dependencies, rework and pending approvals. Select a milestone to see the linked plan's
+goals, success criteria and progress by work area. Expand a work area to open individual tickets.
+Only tickets marked **Done** count toward completion. Copy the page URL to share a milestone
+with someone who can access the same hub.
+
+**Plans** manages requests, subplans and approvals. **Playbooks & Connect** also provides
+example prompts and optional local MCP setup.
 Run `uv run ticket setup all` for the same harness snippets or `uv run ticket --help` for CLI commands.
 
 ## Blocked tickets
@@ -64,8 +71,9 @@ with the project's `blocked_recheck_minutes` (60 by default). The
 
 ## Development
 
-Run `uv run pytest -q` for backend and integration tests. For frontend development run `npm run dev`
-in `frontend` with the backend on port 4242. Vite proxies the guides and API to the same hub.
+Run `uv run pytest -q` for backend and integration tests. In `frontend`, run `npm test` with Node 24
+for the milestone summary tests or `npm run dev` with the backend on port 4242 for development.
+Vite proxies the guides and API to the same hub.
 
 Edit the [hub Markdown template](backend/the_ticket/core/index.md) and
 [guide renderers](backend/the_ticket/core/guides.py) when changing a workflow.

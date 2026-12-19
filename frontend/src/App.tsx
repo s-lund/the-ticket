@@ -3,6 +3,7 @@ import {
   BookOpen,
   ChevronDown,
   Cpu,
+  Flag,
   FolderGit2,
   GitBranch,
   Kanban,
@@ -20,11 +21,25 @@ import type { BoardData, Plan, Project } from "./types";
 import { BoardView } from "./views/BoardView";
 import { DependencyGraphView } from "./views/DependencyGraphView";
 import { MatrixView } from "./views/MatrixView";
+import { MilestonesView } from "./views/MilestonesView";
+import { milestoneHref } from "./utils/milestones";
 import { PlansView } from "./views/PlansView";
 import { PlaybooksConnectView } from "./views/PlaybooksConnectView";
 import { RoadmapView } from "./views/RoadmapView";
 
-type TabId = "board" | "graph" | "plans" | "roadmap" | "matrix" | "playbooks";
+type TabId = "board" | "graph" | "plans" | "roadmap" | "milestones" | "matrix" | "playbooks";
+
+function readView(): { tab: TabId; slug?: string; milestoneKey?: string } {
+  const [tab, slug, key] = window.location.hash.slice(1).split("/");
+  switch (tab) {
+    case "milestones":
+      return { tab, slug, milestoneKey: key?.toUpperCase() };
+    case "graph": case "plans": case "roadmap": case "matrix": case "playbooks":
+      return { tab };
+    default:
+      return { tab: "board" };
+  }
+}
 
 interface SseEventItem {
   seq?: number;
@@ -106,26 +121,34 @@ function formatLiveEventSummary(ev: SseEventItem, currentBoard: BoardData | null
 
 export default function App() {
   const [dark, setDark] = useState(() => localStorage.getItem("the-ticket-theme") === "dark");
-  const [tab, setTab] = useState<TabId>("board");
+  const [view, setView] = useState(readView);
+  const { tab } = view;
   const jumpTarget = useRef<string | null>(null);
+  const main = useRef<HTMLElement>(null);
 
-  function showLinkedItem(view: "plans" | "roadmap", id: string) {
+  function setTab(next: TabId) {
+    window.location.hash = next === "milestones" && selectedSlug ? milestoneHref(selectedSlug) : next;
+  }
+
+  function showPlan(id: string) {
     jumpTarget.current = id;
-    setTab(view);
+    setTab("plans");
   }
 
   useEffect(() => {
+    main.current?.scrollTo(0, 0);
     if (!jumpTarget.current) return;
     const target = document.getElementById(jumpTarget.current);
     jumpTarget.current = null;
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "start" });
-  }, [tab]);
+  }, [view]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedSlug, setSelectedSlug] = useState<string | null>(
-    () => localStorage.getItem("the-ticket-project")
+    () => view.slug || localStorage.getItem("the-ticket-project")
   );
   const [board, setBoard] = useState<BoardData | null>(null);
+  const [failedProject, setFailedProject] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [liveStatus, setLiveStatus] = useState<"connected" | "reconnecting" | "idle">("idle");
   const [liveVersion, setLiveVersion] = useState(0);
@@ -143,6 +166,24 @@ export default function App() {
   const latestSeqRef = useRef<number>(0);
   const boardReqIdRef = useRef<number>(0);
   const refreshTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    function navigate() {
+      const next = readView();
+      if (next.slug) setSelectedSlug(next.slug);
+      setShowNewPlan(false);
+      setTicketModal(null);
+      setSelectedTicketKey(null);
+      setView(next);
+    }
+    window.addEventListener("hashchange", navigate);
+    return () => window.removeEventListener("hashchange", navigate);
+  }, []);
+
+  function selectProject(slug: string) {
+    if (tab === "milestones") window.location.hash = milestoneHref(slug);
+    else setSelectedSlug(slug);
+  }
 
   useEffect(() => {
     boardRef.current = board;
@@ -177,9 +218,11 @@ export default function App() {
       const data = await api.getBoard(slug);
       if (reqId !== boardReqIdRef.current) return;
       latestSeqRef.current = data.latest_event_seq ?? 0;
+      setFailedProject(null);
       setBoard(data);
     } catch {
       if (reqId !== boardReqIdRef.current) return;
+      setFailedProject(slug);
       setBoard(null);
     }
   }, []);
@@ -342,14 +385,14 @@ export default function App() {
   return (
     <div className="h-screen flex flex-col bg-[#f4f6f9] dark:bg-[#0b1120] text-slate-900 dark:text-slate-100 overflow-hidden">
       {/* Top Navigation Shell */}
-      <header className="min-h-14 shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200/90 dark:border-slate-800 px-4 py-2 flex flex-wrap items-center justify-between gap-2 z-30">
+      <header className="min-h-14 shrink-0 bg-white dark:bg-slate-900 border-b border-slate-200/90 dark:border-slate-800 px-4 py-2 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 z-30">
         {/* Left: Brand + Project Switcher */}
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-3 min-w-0 max-sm:max-w-[calc(100%-6rem)]">
           <div className="flex items-center gap-2 shrink-0">
             <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-indigo-600 to-violet-600 flex items-center justify-center text-white shadow-sm">
               <TicketIcon className="h-4 w-4" />
             </div>
-            <div className="hidden sm:block">
+            <div className="hidden md:block">
               <div className="text-sm font-extrabold tracking-tight leading-none">the-ticket</div>
               <div className="flex items-center gap-1 mt-0.5 text-[10px] text-slate-400">
                 <span
@@ -370,13 +413,13 @@ export default function App() {
             </div>
           </div>
 
-          <div className="h-6 w-px bg-slate-200 dark:bg-slate-800 hidden sm:block" />
+          <div className="h-6 w-px bg-slate-200 dark:bg-slate-800 hidden md:block" />
 
           {/* Project Switcher Dropdown */}
-          <div className="relative">
+          <div className="relative min-w-0">
             <button
               onClick={() => setProjectMenuOpen((v) => !v)}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-indigo-400 px-3 py-1.5 text-xs font-semibold max-w-[230px]"
+              className="inline-flex w-full items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-indigo-400 px-3 py-1.5 text-xs font-semibold max-w-[230px]"
             >
               <FolderGit2 className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
               <span className="truncate">
@@ -387,7 +430,7 @@ export default function App() {
 
             {projectMenuOpen && (
               <div
-                className="absolute left-0 mt-1.5 w-72 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl py-2 z-50"
+                className="absolute left-0 mt-1.5 w-72 max-sm:max-w-[calc(100vw-5rem)] rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl py-2 z-50"
                 onMouseLeave={() => setProjectMenuOpen(false)}
               >
                 <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -397,7 +440,7 @@ export default function App() {
                   <button
                     key={p.id}
                     onClick={() => {
-                      setSelectedSlug(p.slug);
+                      selectProject(p.slug);
                       setProjectMenuOpen(false);
                     }}
                     className={`w-full text-left px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors ${
@@ -432,12 +475,13 @@ export default function App() {
         </div>
 
         {/* Center: View Tabs */}
-        <nav className="order-last w-full sm:order-none sm:w-auto flex justify-around items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1">
+        <nav className="order-last w-full sm:order-none sm:w-auto shrink-0 flex justify-around items-center gap-1 rounded-xl bg-slate-100 dark:bg-slate-950 p-1">
           {(
             [
               { id: "board", label: "Board", icon: Kanban },
               { id: "graph", label: "Dependencies", icon: GitBranch },
               { id: "roadmap", label: "Roadmap", icon: Map },
+              { id: "milestones", label: "Milestones", icon: Flag },
               { id: "plans", label: "Plans", icon: Layers },
               {
                 id: "matrix",
@@ -454,14 +498,14 @@ export default function App() {
               aria-label={item.label}
               aria-pressed={tab === item.id}
               onClick={() => setTab(item.id)}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-2 xl:px-3 py-1.5 text-xs font-semibold transition-all ${
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2 2xl:px-3 py-1.5 text-xs font-semibold transition-all ${
                 tab === item.id
                   ? "bg-white dark:bg-slate-800 text-indigo-600 dark:text-indigo-300 shadow-2xs"
                   : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
               }`}
             >
               <item.icon className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">{item.label}</span>
+              <span className={item.id === "matrix" || item.id === "playbooks" ? "hidden xl:inline" : "hidden lg:inline"}>{item.label}</span>
               {"badge" in item && item.badge > 0 && (
                 <span className="rounded-full bg-amber-500 text-white text-[10px] font-bold px-1.5 py-0.2 leading-tight">
                   {item.badge}
@@ -476,7 +520,7 @@ export default function App() {
           {liveActivity && (
             <div
               data-testid="live-activity-pill"
-              className="hidden xl:inline-flex items-center gap-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 max-w-36 2xl:max-w-[230px]"
+              className="hidden xl:inline-flex items-center gap-1.5 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 px-2.5 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 max-w-32 2xl:max-w-[230px]"
             >
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
               <span className="truncate">{liveActivity.text}</span>
@@ -485,6 +529,7 @@ export default function App() {
           {activeProject && (
             <button
               onClick={() => setShowNewPlan(true)}
+              aria-label="New Plan"
               className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs"
             >
               <Plus className="h-3.5 w-3.5" />
@@ -502,7 +547,7 @@ export default function App() {
       </header>
 
       {/* Main Content Area */}
-      <main className={`flex-1 min-h-0 ${tab === "board" || tab === "graph" ? "overflow-hidden" : "overflow-y-auto"}`}>
+      <main ref={main} className={`flex-1 min-h-0 ${tab === "board" || tab === "graph" ? "overflow-hidden" : "overflow-y-auto"}`}>
         {loading ? (
           <div className="h-full flex items-center justify-center text-sm text-slate-400">
             Loading the-ticket hub...
@@ -511,6 +556,15 @@ export default function App() {
           <MatrixView onMatrixChanged={refreshAll} />
         ) : tab === "playbooks" ? (
           <PlaybooksConnectView project={activeProject} />
+        ) : view.slug && (view.slug !== selectedSlug || !activeProject) ? (
+          <div className="p-8 text-center text-sm">This project is unavailable. Select a project to view its milestones.</div>
+        ) : activeProject && failedProject === activeProject.slug ? (
+          <div className="p-8 text-center text-sm" role="alert">
+            Could not load {activeProject.name}.{" "}
+            <button onClick={refreshAll} className="font-semibold text-indigo-600 dark:text-indigo-400 hover:underline">Retry</button>
+          </div>
+        ) : activeProject && board?.project.id !== activeProject.id ? (
+          <div className="p-8 text-center text-sm text-slate-500">Loading project…</div>
         ) : !activeProject || !board ? (
           <div className="h-full flex items-center justify-center p-6">
             <div className="max-w-md w-full rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-8 text-center shadow-sm space-y-4">
@@ -548,7 +602,16 @@ export default function App() {
           <RoadmapView
             key={board.project.id}
             board={board}
-            onSelectPlan={(id) => showLinkedItem("plans", id)}
+            onSelectPlan={showPlan}
+            onSelectTicket={setSelectedTicketKey}
+            onRefresh={refreshAll}
+          />
+        ) : tab === "milestones" ? (
+          <MilestonesView
+            key={board.project.id}
+            board={board}
+            milestoneKey={view.milestoneKey}
+            onSelectPlan={showPlan}
             onSelectTicket={setSelectedTicketKey}
             onRefresh={refreshAll}
           />
@@ -564,7 +627,6 @@ export default function App() {
         ) : (
           <PlansView
             board={board}
-            onSelectMilestone={(id) => showLinkedItem("roadmap", id)}
             onSelectTicket={(key) => setSelectedTicketKey(key)}
             onNewPlan={() => setShowNewPlan(true)}
             onAddTicketForPlan={(plan) => setTicketModal({ plan })}
@@ -579,7 +641,7 @@ export default function App() {
           onClose={() => setShowNewProject(false)}
           onCreated={(proj) => {
             loadProjects();
-            setSelectedSlug(proj.slug);
+            selectProject(proj.slug);
           }}
         />
       )}

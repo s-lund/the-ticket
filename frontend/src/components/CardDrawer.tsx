@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { api, timeAgo } from "../api";
+import { milestoneHref } from "../utils/milestones";
 import type { AcceptanceCriterionItem, CapabilityTier, Milestone, Ticket, TicketDetail } from "../types";
 import { BlockerChip, BLOCKER_ICONS, LeaseBadge, StatusFlagChip, TierPill, timeUntil } from "./Badges";
 import { BlockTicketModal } from "./Modals";
@@ -442,9 +443,18 @@ export function CardDrawer({
                   </select>
                 </div>
                 {milestones.length > 0 && (
-                  <label className="sm:col-span-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                    Milestone
+                  <div className="sm:col-span-2 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                    <div className="flex items-center justify-between">
+                      <label htmlFor="ticket-milestone">Milestone</label>
+                      {t.milestone_key && (
+                        <a href={milestoneHref(projectSlug, t.milestone_key)} onClick={onClose}
+                          className="text-xs normal-case tracking-normal text-indigo-600 dark:text-indigo-400 hover:underline">
+                          View milestone
+                        </a>
+                      )}
+                    </div>
                     <select
+                      id="ticket-milestone"
                       disabled={busy}
                       value={t.milestone_key || ""}
                       onChange={(e) => updateTicket({ milestone_ref: e.target.value || null })}
@@ -453,7 +463,7 @@ export function CardDrawer({
                       <option value="">Unassigned</option>
                       {milestones.map((m) => <option key={m.id} value={m.key}>{m.key} · {m.title}</option>)}
                     </select>
-                  </label>
+                  </div>
                 )}
               </div>
 

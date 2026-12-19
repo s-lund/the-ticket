@@ -2,18 +2,17 @@ import { useState } from "react";
 import { CheckCircle2, CheckSquare, Flag, GitMerge, Layers, Plus, ShieldCheck } from "lucide-react";
 import { api } from "../api";
 import type { BoardData, Plan } from "../types";
+import { milestoneHref } from "../utils/milestones";
 import { BlockerChip, LeaseBadge, PlanStatusPill, StatusFlagChip, TierPill } from "../components/Badges";
 
 export function PlansView({
   board,
-  onSelectMilestone,
   onSelectTicket,
   onNewPlan,
   onAddTicketForPlan,
   onRefresh,
 }: {
   board: BoardData;
-  onSelectMilestone: (id: string) => void;
   onSelectTicket: (ticketKey: string) => void;
   onNewPlan: () => void;
   onAddTicketForPlan: (plan: Plan) => void;
@@ -93,15 +92,15 @@ export function PlansView({
                           {plan.key}
                         </span>
                         <PlanStatusPill status={plan.status} />
-                        {plan.milestone_id && (
-                          <button
-                            onClick={() => onSelectMilestone(plan.milestone_id!)}
-                            title="View this milestone on the roadmap"
+                        {plan.milestone_key && (
+                          <a
+                            href={milestoneHref(board.project.slug, plan.milestone_key)}
+                            title="View milestone overview"
                             className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950 dark:text-indigo-300"
                           >
                             <Flag className="h-3.5 w-3.5 shrink-0" />
                             <span className="truncate">{plan.milestone_key} · {plan.milestone_title}</span>
-                          </button>
+                          </a>
                         )}
                         {plan.active_lease && <LeaseBadge lease={plan.active_lease} />}
                       </div>
