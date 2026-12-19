@@ -80,7 +80,34 @@ class TicketStatus(StrEnum):
     QA_PASSED = "qa_passed"
     REWORK = "rework"
     DONE = "done"
-    BLOCKED_HUMAN = "blocked_human"
+    BLOCKED = "blocked"
+
+
+class BlockerCategory(StrEnum):
+    """Why a ticket cannot be picked up right now."""
+
+    HUMAN_INPUT = "human_input"
+    BUDGET = "budget"
+    TOOLING = "tooling"
+    ACCESS = "access"
+    EXTERNAL = "external"
+    OTHER = "other"
+
+
+BLOCKER_CATEGORY_LABELS: dict[str, str] = {
+    BlockerCategory.HUMAN_INPUT: "Needs human input",
+    BlockerCategory.BUDGET: "Budget or quota exhausted",
+    BlockerCategory.TOOLING: "Tool or capability unavailable",
+    BlockerCategory.ACCESS: "Missing access or credentials",
+    BlockerCategory.EXTERNAL: "Waiting on an external party",
+    BlockerCategory.OTHER: "Other",
+}
+
+# Statuses a ticket can be blocked from. Finished work cannot be blocked.
+BLOCKABLE_STATUSES = frozenset({
+    TicketStatus.DRAFT, TicketStatus.READY, TicketStatus.REWORK, TicketStatus.IN_DEV,
+    TicketStatus.READY_FOR_QA, TicketStatus.IN_QA,
+})
 
 
 class TicketKind(StrEnum):
@@ -98,6 +125,10 @@ class ProjectConfig(BaseModel):
     max_rework_before_escalate: int = 2
     lease_ttl_minutes: int = 30
     prevent_self_qa: bool = True
+    blocked_recheck_minutes: int = Field(
+        default=60, ge=1, le=60 * 24 * 30,
+        description="Default minutes until a blocked ticket is due for its next blocker check.",
+    )
 
 
 class PlanGateOverrides(BaseModel):
@@ -277,6 +308,28 @@ class QaSubmissionInput(BaseModel):
     repro_steps: str | None = None
     evidence_paths: list[str] = Field(default_factory=list)
     uncheck_criteria: list[str | int] = Field(default_factory=list)
+
+
+RecheckMinutes = Annotated[int, Field(ge=1, le=60 * 24 * 30)]
+
+
+class BlockTicketInput(BaseModel):
+    category: BlockerCategory = Field(
+        default=BlockerCategory.OTHER,
+        description="human_input, budget, tooling, access, external or other.",
+    )
+    reason: NonBlank = Field(description="What prevents progress and what must change before work can resume.")
+    recheck_after_minutes: RecheckMinutes | None = Field(
+        default=None, description="Minutes until the next blocker check. Defaults to the project's blocked_recheck_minutes."
+    )
+
+
+class BlockerCheckInput(BaseModel):
+    still_blocked: bool = Field(description="True if the blocking reason still applies. False returns the ticket to its queue.")
+    note: NonBlank = Field(description="What was checked and what was found.")
+    recheck_after_minutes: RecheckMinutes | None = Field(
+        default=None, description="Minutes until the next check when still blocked."
+    )
 
 
 class AlignmentSubmissionInput(BaseModel):

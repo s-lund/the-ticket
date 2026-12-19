@@ -16,9 +16,10 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import type { BoardData, Plan, Subplan, Ticket } from "../types";
-import { LeaseBadge, PlanStatusPill, StatusFlagChip, TierPill } from "../components/Badges";
+import { BlockerChip, LeaseBadge, PlanStatusPill, StatusFlagChip, TierPill, timeUntil } from "../components/Badges";
+import { BlockTicketModal } from "../components/Modals";
 
-type DropStatusTarget = "ready" | "in_dev" | "ready_for_qa" | "done";
+type DropStatusTarget = "ready" | "blocked" | "in_dev" | "ready_for_qa" | "done";
 
 export function BoardView({
   board,
@@ -54,6 +55,7 @@ export function BoardView({
   const [dragOverCol, setDragOverCol] = useState<string | null>(null);
   const [approvingPlan, setApprovingPlan] = useState<string | null>(null);
   const [boardError, setBoardError] = useState<string | null>(null);
+  const [blockTarget, setBlockTarget] = useState<Ticket | null>(null);
 
   const filteredTickets = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -99,9 +101,9 @@ export function BoardView({
   }, [visiblePlans, filterPlanId, filterSubplanId]);
 
   const readyTickets = useMemo(() => {
-    const priority: Record<string, number> = { blocked_human: 0, rework: 1, ready: 2, draft: 3 };
+    const priority: Record<string, number> = { rework: 1, ready: 2, draft: 3 };
     return filteredTickets
-      .filter((t) => ["ready", "rework", "draft", "blocked_human"].includes(t.status))
+      .filter((t) => ["ready", "rework", "draft"].includes(t.status))
       .sort((a, b) => {
         const pDiff = (priority[a.status] ?? 9) - (priority[b.status] ?? 9);
         if (pDiff !== 0) return pDiff;
@@ -112,6 +114,19 @@ export function BoardView({
   }, [filteredTickets]);
 
   const inDevTickets = useMemo(() => filteredTickets.filter((t) => t.status === "in_dev"), [filteredTickets]);
+  // Due blocker checks first, then the longest-blocked tickets.
+  const blockedTickets = useMemo(
+    () =>
+      filteredTickets
+        .filter((t) => t.status === "blocked")
+        .sort((a, b) => {
+          const dueDiff = (b.blocker?.recheck_due ? 1 : 0) - (a.blocker?.recheck_due ? 1 : 0);
+          if (dueDiff !== 0) return dueDiff;
+          return (a.blocker?.blocked_at || "").localeCompare(b.blocker?.blocked_at || "");
+        }),
+    [filteredTickets]
+  );
+  const blockedDueCount = blockedTickets.filter((t) => t.blocker?.recheck_due).length;
   const qaTickets = useMemo(
     () =>
       filteredTickets
@@ -154,6 +169,12 @@ export function BoardView({
     const key = draggedKey;
     setDraggedKey(null);
     setBoardError(null);
+    if (targetStatus === "blocked") {
+      // Blocking always needs a reason, so ask for it instead of PATCHing straight away.
+      const ticket = board.tickets.find((t) => t.key === key);
+      if (ticket && ticket.status !== "blocked") setBlockTarget(ticket);
+      return;
+    }
     try {
       await api.updateTicket(board.project.slug, key, { status: targetStatus });
       onRefresh();
@@ -410,9 +431,9 @@ export function BoardView({
         </div>
       )}
 
-      {/* 6-Column Trello Kanban Board */}
+      {/* 7-Column Trello Kanban Board */}
       <div className="flex-1 overflow-x-auto overflow-y-hidden px-5 pb-5">
-        <div className="grid grid-cols-6 gap-3.5 min-w-[1260px] h-full">
+        <div className="grid grid-cols-7 gap-3.5 min-w-[1480px] h-full">
           {/* Column 1: Planning */}
           <KanbanColumnShell
             title="Planning"
@@ -508,7 +529,36 @@ export function BoardView({
             )}
           </KanbanColumnShell>
 
-          {/* Column 3: In Dev */}
+          {/* Column 3: Blocked */}
+          <KanbanColumnShell
+            title="Blocked"
+            accent="bg-rose-500"
+            count={blockedTickets.length}
+            subtitle={blockedDueCount > 0 ? `${blockedDueCount} check${blockedDueCount === 1 ? "" : "s"} due` : "Waiting on a blocker"}
+            isDragOver={dragOverCol === "blocked"}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOverCol("blocked");
+            }}
+            onDragLeave={() => setDragOverCol(null)}
+            onDrop={() => handleDrop("blocked")}
+          >
+            {blockedTickets.length === 0 ? (
+              <EmptyColumnHint text="Drop a ticket here and say why it can't move" />
+            ) : (
+              blockedTickets.map((t) => (
+                <TicketCard
+                  key={t.id}
+                  ticket={t}
+                  onClick={() => onSelectTicket(t.key)}
+                  onDragStart={() => setDraggedKey(t.key)}
+                  isLiveUpdated={Boolean(recentlyUpdatedIds?.[t.id])}
+                />
+              ))
+            )}
+          </KanbanColumnShell>
+
+          {/* Column 4: In Dev */}
           <KanbanColumnShell
             title="In Dev"
             accent="bg-indigo-500"
@@ -542,7 +592,7 @@ export function BoardView({
             )}
           </KanbanColumnShell>
 
-          {/* Column 4: QA */}
+          {/* Column 5: QA */}
           <KanbanColumnShell
             title="QA"
             accent="bg-violet-500"
@@ -576,7 +626,7 @@ export function BoardView({
             )}
           </KanbanColumnShell>
 
-          {/* Column 5: Plan Check (Alignment) */}
+          {/* Column 6: Plan Check (Alignment) */}
           <KanbanColumnShell
             title="Plan Check"
             accent="bg-purple-500"
@@ -652,7 +702,7 @@ export function BoardView({
             )}
           </KanbanColumnShell>
 
-          {/* Column 6: Done */}
+          {/* Column 7: Done */}
           <KanbanColumnShell
             title="Done"
             accent="bg-emerald-500"
@@ -687,6 +737,14 @@ export function BoardView({
           </KanbanColumnShell>
         </div>
       </div>
+      {blockTarget && (
+        <BlockTicketModal
+          projectSlug={board.project.slug}
+          ticket={blockTarget}
+          onClose={() => setBlockTarget(null)}
+          onBlocked={onRefresh}
+        />
+      )}
     </div>
   );
 }
@@ -776,7 +834,7 @@ function TicketCard({
       className={`group rounded-xl bg-white dark:bg-slate-900 border transition-all cursor-pointer shadow-xs hover:shadow-md hover:-translate-y-0.5 overflow-hidden ${
         isLiveUpdated ? "live-flash-ring " : ""
       }${
-        ticket.status === "blocked_human"
+        ticket.status === "blocked"
           ? "border-rose-300 dark:border-rose-800"
           : ticket.status === "rework"
           ? "border-orange-300 dark:border-orange-800/80"
@@ -817,9 +875,11 @@ function TicketCard({
           {ticket.title}
         </div>
 
+        {ticket.blocker && <BlockerSummary blocker={ticket.blocker} />}
+
         {/* Status flags */}
         <div className="flex flex-wrap gap-1">
-          {ticket.status === "blocked_human" && <StatusFlagChip type="human" label="Needs Human" />}
+          {ticket.blocker && <BlockerChip blocker={ticket.blocker} />}
           {ticket.rework_count > 0 && ticket.status !== "done" && (
             <StatusFlagChip type="rework" label={`Rework #${ticket.rework_count}`} />
           )}
@@ -886,6 +946,40 @@ function TicketCard({
             )}
           </div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+const RESUME_LABELS: Record<string, string> = {
+  draft: "Draft",
+  ready: "Ready",
+  rework: "Rework",
+  ready_for_qa: "QA",
+};
+
+/** The reason a ticket is blocked plus its next scheduled check, shown on the card itself. */
+function BlockerSummary({ blocker }: { blocker: NonNullable<Ticket["blocker"]> }) {
+  return (
+    <div className="rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200/80 dark:border-rose-900/70 px-2 py-1.5 space-y-1">
+      <p className="text-[11px] leading-snug text-rose-900 dark:text-rose-100 line-clamp-3" title={blocker.reason}>
+        {blocker.reason}
+      </p>
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10px]">
+        {blocker.recheck_due ? (
+          <span className="inline-flex items-center gap-1 whitespace-nowrap font-semibold text-rose-700 dark:text-rose-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-rose-500 animate-pulse" />
+            Check due
+          </span>
+        ) : (
+          <span className="whitespace-nowrap text-rose-600/80 dark:text-rose-300/80" title={blocker.recheck_at || ""}>
+            Next check {timeUntil(blocker.recheck_at)}
+          </span>
+        )}
+        <span className="whitespace-nowrap text-slate-500 dark:text-slate-400">
+          {blocker.check_count > 0 ? `${blocker.check_count}× checked · ` : ""}
+          Returns to {RESUME_LABELS[blocker.resume_status] || blocker.resume_status}
+        </span>
       </div>
     </div>
   );

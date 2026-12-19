@@ -2,7 +2,7 @@ import { useState } from "react";
 import { CheckCircle2, CheckSquare, Flag, GitMerge, Layers, Plus, ShieldCheck } from "lucide-react";
 import { api } from "../api";
 import type { BoardData, Plan } from "../types";
-import { LeaseBadge, PlanStatusPill, StatusFlagChip, TierPill } from "../components/Badges";
+import { BlockerChip, LeaseBadge, PlanStatusPill, StatusFlagChip, TierPill } from "../components/Badges";
 
 export function PlansView({
   board,
@@ -273,6 +273,7 @@ export function PlansView({
                                         Working: {t.worked_on_by || "Locked"}
                                       </span>
                                     )}
+                                    {t.blocker && <BlockerChip blocker={t.blocker} />}
                                     {t.rework_count > 0 && <StatusFlagChip type="rework" label={`Rework #${t.rework_count}`} />}
                                     {t.is_blocked && (
                                       <StatusFlagChip

@@ -6,11 +6,14 @@ import json
 from typing import Any, Literal
 
 from mcp.server.mcpserver import MCPServer
+from pydantic import ValidationError as PydanticValidationError
 
 from the_ticket.core.db import Database
 from the_ticket.core.models import (
     AgentIdentityInput,
     AlignmentSubmissionInput,
+    BlockerCheckInput,
+    BlockTicketInput,
     CriterionCheckInput,
     DevSubmissionInput,
     MilestoneCreate,
@@ -33,7 +36,10 @@ def create_mcp_server(db_path: str | None = None) -> MCPServer:
         instructions=(
             "the-ticket is an agent-first local ticketing hub. Always start by calling `ticket_prime` "
             "with the current repository path and your (model, thinking_effort) pair. Strictly follow "
-            "the capability tier matching rules and the stage playbook returned on claim."
+            "the capability tier matching rules and the stage playbook returned on claim. If something outside "
+            "your control stops a ticket (budget exhausted, human input needed, tool or access missing), call "
+            "`ticket_block` with a reason. When `next_action` is `check_blocker`, verify that blocker and record "
+            "the result with `ticket_check_blocker` before continuing."
         ),
     )
 
@@ -45,6 +51,9 @@ def create_mcp_server(db_path: str | None = None) -> MCPServer:
             return json.dumps(fn(), indent=2, ensure_ascii=False)
         except TicketHubError as exc:
             return json.dumps(exc.to_dict(), indent=2, ensure_ascii=False)
+        except PydanticValidationError as exc:
+            payload = {"error": "validation_error", "message": str(exc.errors()[0]["msg"]), "detail": exc.errors()}
+            return json.dumps(payload, indent=2, ensure_ascii=False, default=str)
 
     @mcp.tool()
     def ticket_prime(
@@ -81,7 +90,7 @@ def create_mcp_server(db_path: str | None = None) -> MCPServer:
         session_id: str | None = None,
         stage: str | None = None,
     ) -> str:
-        """List eligible unblocked work strictly matching your resolved capability tier (optional stage: planning|dev|qa|alignment)."""
+        """List eligible unblocked work strictly matching your resolved capability tier (optional stage: planning|dev|qa|alignment|blocked)."""
         return _run(
             lambda: _service().list_work(
                 repo_path=repo_path,
@@ -554,7 +563,7 @@ def create_mcp_server(db_path: str | None = None) -> MCPServer:
         repo_path: str | None = None,
         project: str | None = None,
     ) -> str:
-        """Add a comment to a plan, subplan, or ticket (optionally flagging a ticket as blocked_human for human help)."""
+        """Add a comment to a plan, subplan, or ticket. flag_blocked_human also blocks the ticket as needing human input (prefer ticket_block)."""
         return _run(
             lambda: _service().add_comment(
                 entity_type=entity_type,
@@ -565,6 +574,95 @@ def create_mcp_server(db_path: str | None = None) -> MCPServer:
                 author_type="agent",
                 author_label=author_label,
                 flag_blocked_human=flag_blocked_human,
+            )
+        )
+
+    def _blocker_actor(
+        model: str | None, effort: str | None, tier_override: str | None, session_id: str | None, actor_label: str
+    ) -> dict[str, Any]:
+        if model or tier_override:
+            identity = AgentIdentityInput(
+                model=model, effort=effort, tier_override=tier_override, session_id=session_id, harness="mcp"
+            )
+            return {"identity": identity, "actor_type": "agent", "actor_label": actor_label}
+        return {"identity": None, "actor_type": "agent", "actor_label": actor_label}
+
+    @mcp.tool()
+    def ticket_list_blocked(project: str | None = None, repo_path: str | None = None, due_only: bool = False) -> str:
+        """List blocked tickets with category, reason and next check time. Recheck each one whose recheck_due is true."""
+        return _run(lambda: _service().list_blocked(project_ref=project, repo_path=repo_path, due_only=due_only))
+
+    @mcp.tool()
+    def ticket_block(
+        ticket_key: str,
+        reason: str,
+        category: Literal["human_input", "budget", "tooling", "access", "external", "other"] = "other",
+        recheck_after_minutes: int | None = None,
+        repo_path: str | None = None,
+        project: str | None = None,
+        model: str | None = None,
+        effort: str | None = None,
+        tier_override: str | None = None,
+        session_id: str | None = None,
+        actor_label: str = "Agent (MCP)",
+    ) -> str:
+        """Move a ticket you cannot progress to 'blocked' with a category and reason (e.g. image budget exhausted, human decision needed). Releases your lease. Calling it again updates the reason."""
+        return _run(
+            lambda: _service().block_ticket(
+                ticket_ref=ticket_key,
+                block=BlockTicketInput(category=category, reason=reason, recheck_after_minutes=recheck_after_minutes),
+                repo_path=repo_path,
+                project_ref=project,
+                **_blocker_actor(model, effort, tier_override, session_id, actor_label),
+            )
+        )
+
+    @mcp.tool()
+    def ticket_check_blocker(
+        ticket_key: str,
+        still_blocked: bool,
+        note: str,
+        recheck_after_minutes: int | None = None,
+        repo_path: str | None = None,
+        project: str | None = None,
+        model: str | None = None,
+        effort: str | None = None,
+        tier_override: str | None = None,
+        session_id: str | None = None,
+        actor_label: str = "Agent (MCP)",
+    ) -> str:
+        """Record a periodic blocker check. still_blocked=false returns the ticket to the queue it was blocked from."""
+        return _run(
+            lambda: _service().check_blocker(
+                ticket_ref=ticket_key,
+                check=BlockerCheckInput(
+                    still_blocked=still_blocked, note=note, recheck_after_minutes=recheck_after_minutes
+                ),
+                repo_path=repo_path,
+                project_ref=project,
+                **_blocker_actor(model, effort, tier_override, session_id, actor_label),
+            )
+        )
+
+    @mcp.tool()
+    def ticket_unblock(
+        ticket_key: str,
+        note: str,
+        status: Literal["draft", "ready", "rework", "ready_for_qa"] | None = None,
+        repo_path: str | None = None,
+        project: str | None = None,
+        actor_label: str = "Agent (MCP)",
+    ) -> str:
+        """Clear a ticket's blocker and return it to its previous queue (or status)."""
+        return _run(
+            lambda: _service().unblock_ticket(
+                ticket_ref=ticket_key,
+                note=note,
+                status=status,
+                repo_path=repo_path,
+                project_ref=project,
+                actor_type="agent",
+                actor_label=actor_label,
             )
         )
 

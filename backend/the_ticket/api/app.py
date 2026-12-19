@@ -29,6 +29,9 @@ from the_ticket.core.guides import (
 from the_ticket.core.models import (
     AgentIdentityInput,
     AlignmentSubmissionInput,
+    BlockerCategory,
+    BlockerCheckInput,
+    BlockTicketInput,
     CriterionCheckInput,
     DevSubmissionInput,
     Milestone,
@@ -101,7 +104,7 @@ class AgentIdentityBody(BaseModel):
 
 
 class WorkListBody(AgentIdentityBody):
-    stage: Literal["planning", "dev", "qa", "alignment"] | None = None
+    stage: Literal["planning", "dev", "qa", "alignment", "blocked"] | None = None
 
 
 class ProjectCreateBody(BaseModel):
@@ -159,7 +162,33 @@ class TicketHumanUpdateBody(BaseModel):
     description_md: str | None = None
     acceptance_criteria: list[str] | None = None
     precondition_refs: list[str] | None = None
+    blocked_reason: str | None = Field(
+        default=None, description="Required with status 'blocked'. Also edits the reason of a blocked ticket."
+    )
+    blocked_category: BlockerCategory | None = None
+    recheck_after_minutes: Annotated[int, Field(ge=1, le=60 * 24 * 30)] | None = None
     actor_label: str = "Human"
+
+
+class BlockTicketBody(AgentIdentityBody, BlockTicketInput):
+    """Send model, effort and session_id as an agent, or actor_type and actor_label without an identity."""
+
+    actor_type: Literal["human", "agent"] = "human"
+    actor_label: str | None = None
+
+
+class BlockerCheckBody(AgentIdentityBody, BlockerCheckInput):
+    actor_type: Literal["human", "agent"] = "human"
+    actor_label: str | None = None
+
+
+class UnblockBody(AgentIdentityBody):
+    note: NonBlank = Field(description="What changed so the ticket can continue.")
+    status: Literal["draft", "ready", "rework", "ready_for_qa"] | None = Field(
+        default=None, description="Queue to return to. Omit to resume the status the ticket had when it was blocked."
+    )
+    actor_type: Literal["human", "agent"] = "human"
+    actor_label: str | None = None
 
 
 class TicketClaimBody(AgentIdentityBody):
@@ -822,6 +851,52 @@ def create_app(db_path: str | Path | None = None) -> FastAPI:
                 uncheck_criteria=body.uncheck_criteria,
             ),
             identity=body.to_identity("http"),
+        )
+
+    # Blocked tickets
+    def _blocker_actor(body: BlockTicketBody | BlockerCheckBody | UnblockBody) -> dict[str, Any]:
+        if body.has_agent_identity():
+            return {"identity": body.to_identity("http"), "actor_type": "agent", "actor_label": "Agent (HTTP)"}
+        label = body.actor_label or ("Agent (HTTP)" if body.actor_type == "agent" else "Human")
+        return {"identity": None, "actor_type": body.actor_type, "actor_label": label}
+
+    @app.get("/api/projects/{project_ref}/blocked")
+    def list_blocked_tickets(project_ref: str, due: bool = False) -> dict[str, Any]:
+        """List blocked tickets with their reason and check schedule. due=true lists only checks that are due."""
+        return service.list_blocked(project_ref=project_ref, due_only=due)
+
+    @app.post("/api/projects/{project_ref}/tickets/{ticket_ref}/block")
+    def block_ticket(project_ref: str, ticket_ref: str, body: BlockTicketBody) -> dict[str, Any]:
+        """Move a ticket to 'blocked' with a category and reason. Releases the active lease.
+
+        An agent holding the lease sends its identity. Blocking a blocked ticket updates its reason.
+        """
+        return service.block_ticket(
+            project_ref=project_ref,
+            ticket_ref=ticket_ref,
+            block=BlockTicketInput(
+                category=body.category, reason=body.reason, recheck_after_minutes=body.recheck_after_minutes
+            ),
+            **_blocker_actor(body),
+        )
+
+    @app.post("/api/projects/{project_ref}/tickets/{ticket_ref}/blocker-check")
+    def check_ticket_blocker(project_ref: str, ticket_ref: str, body: BlockerCheckBody) -> dict[str, Any]:
+        """Record whether the blocking reason still applies. still_blocked=false returns the ticket to its queue."""
+        return service.check_blocker(
+            project_ref=project_ref,
+            ticket_ref=ticket_ref,
+            check=BlockerCheckInput(
+                still_blocked=body.still_blocked, note=body.note, recheck_after_minutes=body.recheck_after_minutes
+            ),
+            **_blocker_actor(body),
+        )
+
+    @app.post("/api/projects/{project_ref}/tickets/{ticket_ref}/unblock")
+    def unblock_ticket(project_ref: str, ticket_ref: str, body: UnblockBody) -> dict[str, Any]:
+        """Clear the blocker and return the ticket to the queue it was blocked from, or to status."""
+        return service.unblock_ticket(
+            project_ref=project_ref, ticket_ref=ticket_ref, note=body.note, status=body.status, **_blocker_actor(body)
         )
 
     # Subplan / Plan Alignment

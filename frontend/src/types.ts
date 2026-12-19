@@ -6,6 +6,7 @@ export interface ProjectConfig {
   max_rework_before_escalate: number;
   lease_ttl_minutes: number;
   prevent_self_qa: boolean;
+  blocked_recheck_minutes: number;
 }
 
 export interface ProjectStats {
@@ -73,6 +74,33 @@ export interface PreconditionRef {
   satisfied: boolean;
 }
 
+export type BlockerCategory = "human_input" | "budget" | "tooling" | "access" | "external" | "other";
+
+export const BLOCKER_CATEGORIES: { value: BlockerCategory; label: string }[] = [
+  { value: "human_input", label: "Needs human input" },
+  { value: "budget", label: "Budget or quota exhausted" },
+  { value: "tooling", label: "Tool or capability unavailable" },
+  { value: "access", label: "Missing access or credentials" },
+  { value: "external", label: "Waiting on an external party" },
+  { value: "other", label: "Other" },
+];
+
+/** Why a ticket is in the Blocked column and when it should be checked again. */
+export interface TicketBlocker {
+  category: BlockerCategory;
+  category_label: string;
+  reason: string;
+  blocked_at: string | null;
+  blocked_by: string | null;
+  resume_status: Ticket["status"];
+  recheck_at: string | null;
+  recheck_due: boolean;
+  last_checked_at: string | null;
+  last_checked_by: string | null;
+  last_check_note: string | null;
+  check_count: number;
+}
+
 export interface AcceptanceCriterionItem {
   id: string;
   index: number;
@@ -123,7 +151,7 @@ export interface Ticket {
     | "qa_passed"
     | "rework"
     | "done"
-    | "blocked_human";
+    | "blocked";
   rework_count: number;
   tier_rework_count: number;
   last_dev_session_id: string | null;
@@ -134,6 +162,7 @@ export interface Ticket {
   unmet_preconditions_count: number;
   blockers: BlockerRef[];
   is_blocked: boolean;
+  blocker: TicketBlocker | null;
   comment_count: number;
   sort_order: number;
   created_at: string;

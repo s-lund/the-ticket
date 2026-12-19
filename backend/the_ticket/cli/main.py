@@ -9,6 +9,7 @@ from typing import Any, Literal, TypeVar
 
 import typer
 from pydantic import BaseModel
+from pydantic import ValidationError as PydanticValidationError
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
@@ -17,6 +18,9 @@ from the_ticket.core.db import Database
 from the_ticket.core.models import (
     AgentIdentityInput,
     AlignmentSubmissionInput,
+    BlockerCategory,
+    BlockerCheckInput,
+    BlockTicketInput,
     DevSubmissionInput,
     MilestoneCreate,
     MilestoneUpdate,
@@ -312,6 +316,11 @@ def prime_cmd(
             f"QA: [bold]{len(q['qa'])}[/bold] | "
             f"Dev: [bold]{len(q['dev'])}[/bold]"
         )
+        if res.get("blocked"):
+            header += (
+                f"\nBlocked: [bold]{len(res['blocked'])}[/bold] "
+                f"([bold]{res.get('blocker_checks_due', 0)}[/bold] due for a blocker check)"
+            )
         if res.get("next_action"):
             na = res["next_action"]
             header += f"\n\n[green]Recommended next:[/green] {na['action']} -> {na['key']} ({na['title']})"
@@ -331,7 +340,7 @@ def work_cmd(
     effort: str | None = typer.Option(None, "--effort", "-e"),
     tier: str | None = typer.Option(None, "--tier", "-t"),
     session_id: str | None = typer.Option(None, "--session", "-s"),
-    stage: str | None = typer.Option(None, "--stage", help="Filter: planning, dev, qa, alignment"),
+    stage: str | None = typer.Option(None, "--stage", help="Filter: planning, dev, qa, alignment, blocked"),
     db: str | None = typer.Option(None, "--db", hidden=True),
     as_json: bool = typer.Option(False, "--json"),
 ) -> None:
@@ -852,7 +861,9 @@ def comment_cmd(
     entity_key: str = typer.Argument(...),
     body: str = typer.Option(..., "--body", "-b"),
     author: str = typer.Option("Agent", "--author"),
-    block_human: bool = typer.Option(False, "--block-human", help="Flag ticket as blocked_human"),
+    block_human: bool = typer.Option(
+        False, "--block-human", help="Also block the ticket as needing human input, with the comment as reason"
+    ),
     repo: str | None = typer.Option(None, "--repo", "-r"),
     project: str | None = typer.Option(None, "--project", "-p"),
     db: str | None = typer.Option(None, "--db", hidden=True),
@@ -870,6 +881,143 @@ def comment_cmd(
             flag_blocked_human=block_human,
         )
         _emit(res, as_json=as_json)
+    except TicketHubError as exc:
+        _handle_error(exc, as_json=as_json)
+
+
+def _validated(model: type[Payload], **fields: Any) -> Payload:
+    """Build a pydantic input, reporting invalid CLI values as a hub validation error."""
+    try:
+        return model(**fields)
+    except PydanticValidationError as exc:
+        raise ValidationError(f"Invalid {model.__name__}: {exc.errors()[0]['msg']}") from exc
+
+
+def _blocker_identity(
+    model: str | None, effort: str | None, tier: str | None, session_id: str | None, by: str | None
+) -> dict[str, Any]:
+    """Agents pass --model/--tier (and --session). Otherwise act as a labelled human or dispatcher."""
+    if model or tier:
+        return {"identity": _identity(model, effort, tier, session_id, None), "actor_type": "agent", "actor_label": "Agent"}
+    return {"identity": None, "actor_type": "human" if not by else "agent", "actor_label": by or "Human"}
+
+
+@app.command("block")
+def block_cmd(
+    ticket_key: str = typer.Argument(..., help="Ticket key (e.g. TKT-1)"),
+    reason: str = typer.Option(..., "--reason", help="What prevents progress and what must change"),
+    category: BlockerCategory = typer.Option(BlockerCategory.OTHER, "--category", "-c"),
+    recheck_minutes: int | None = typer.Option(None, "--recheck-minutes", min=1, help="Minutes until the next check"),
+    by: str | None = typer.Option(None, "--by", help="Label for a dispatcher or human acting without an identity"),
+    repo: str | None = typer.Option(None, "--repo", "-r"),
+    project: str | None = typer.Option(None, "--project", "-p"),
+    model: str | None = typer.Option(None, "--model", "-m"),
+    effort: str | None = typer.Option(None, "--effort", "-e"),
+    tier: str | None = typer.Option(None, "--tier", "-t"),
+    session_id: str | None = typer.Option(None, "--session", "-s"),
+    db: str | None = typer.Option(None, "--db", hidden=True),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """Move a ticket to 'blocked' with a reason, releasing its lease. Re-run to update the reason."""
+    try:
+        res = _svc(db).block_ticket(
+            ticket_ref=ticket_key,
+            block=_validated(BlockTicketInput, category=category, reason=reason, recheck_after_minutes=recheck_minutes),
+            repo_path=_default_repo(repo, project),
+            project_ref=project,
+            **_blocker_identity(model, effort, tier, session_id, by),
+        )
+        _emit(res, as_json=as_json)
+    except TicketHubError as exc:
+        _handle_error(exc, as_json=as_json)
+
+
+@app.command("blocker-check")
+def blocker_check_cmd(
+    ticket_key: str = typer.Argument(..., help="Ticket key (e.g. TKT-1)"),
+    note: str = typer.Option(..., "--note", help="What was checked and what was found"),
+    resolved: bool = typer.Option(
+        False, "--resolved/--still-blocked", help="Whether the blocking reason is gone (default: still blocked)"
+    ),
+    recheck_minutes: int | None = typer.Option(None, "--recheck-minutes", min=1),
+    by: str | None = typer.Option(None, "--by"),
+    repo: str | None = typer.Option(None, "--repo", "-r"),
+    project: str | None = typer.Option(None, "--project", "-p"),
+    model: str | None = typer.Option(None, "--model", "-m"),
+    effort: str | None = typer.Option(None, "--effort", "-e"),
+    tier: str | None = typer.Option(None, "--tier", "-t"),
+    session_id: str | None = typer.Option(None, "--session", "-s"),
+    db: str | None = typer.Option(None, "--db", hidden=True),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """Record whether a blocked ticket's reason still applies. --resolved returns it to its queue."""
+    try:
+        res = _svc(db).check_blocker(
+            ticket_ref=ticket_key,
+            check=_validated(BlockerCheckInput, still_blocked=not resolved, note=note, recheck_after_minutes=recheck_minutes),
+            repo_path=_default_repo(repo, project),
+            project_ref=project,
+            **_blocker_identity(model, effort, tier, session_id, by),
+        )
+        _emit(res, as_json=as_json)
+    except TicketHubError as exc:
+        _handle_error(exc, as_json=as_json)
+
+
+@app.command("unblock")
+def unblock_cmd(
+    ticket_key: str = typer.Argument(..., help="Ticket key (e.g. TKT-1)"),
+    note: str = typer.Option(..., "--note", help="What changed so work can continue"),
+    status: str | None = typer.Option(None, "--status", help="draft, ready, rework or ready_for_qa (default: resume)"),
+    by: str | None = typer.Option(None, "--by"),
+    repo: str | None = typer.Option(None, "--repo", "-r"),
+    project: str | None = typer.Option(None, "--project", "-p"),
+    model: str | None = typer.Option(None, "--model", "-m"),
+    effort: str | None = typer.Option(None, "--effort", "-e"),
+    tier: str | None = typer.Option(None, "--tier", "-t"),
+    session_id: str | None = typer.Option(None, "--session", "-s"),
+    db: str | None = typer.Option(None, "--db", hidden=True),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """Clear a ticket's blocker and return it to its queue."""
+    try:
+        res = _svc(db).unblock_ticket(
+            ticket_ref=ticket_key,
+            note=note,
+            status=status,
+            repo_path=_default_repo(repo, project),
+            project_ref=project,
+            **_blocker_identity(model, effort, tier, session_id, by),
+        )
+        _emit(res, as_json=as_json)
+    except TicketHubError as exc:
+        _handle_error(exc, as_json=as_json)
+
+
+@app.command("blocked")
+def blocked_cmd(
+    due: bool = typer.Option(False, "--due", help="Only tickets whose blocker check is due"),
+    repo: str | None = typer.Option(None, "--repo", "-r"),
+    project: str | None = typer.Option(None, "--project", "-p"),
+    db: str | None = typer.Option(None, "--db", hidden=True),
+    as_json: bool = typer.Option(False, "--json"),
+) -> None:
+    """List blocked tickets with their reasons and when each should be checked again."""
+    try:
+        res = _svc(db).list_blocked(repo_path=_default_repo(repo, project), project_ref=project, due_only=due)
+        if as_json:
+            _emit(res, as_json=True)
+            return
+        table = Table(title=f"Blocked tickets · {res['project']['name']} ({res['due_for_check']} due)")
+        for col in ("Key", "Category", "Reason", "Next check", "Checks"):
+            table.add_column(col)
+        for item in res["blocked"]:
+            b = item["blocker"]
+            table.add_row(
+                item["key"], b["category"], b["reason"],
+                "[bold red]due now[/bold red]" if b["recheck_due"] else (b["recheck_at"] or ""), str(b["check_count"]),
+            )
+        console.print(table)
     except TicketHubError as exc:
         _handle_error(exc, as_json=as_json)
 

@@ -25,7 +25,7 @@ export const STAGE_ORDER: Ticket["status"][] = [
   "in_qa",
   "qa_passed",
   "done",
-  "blocked_human",
+  "blocked",
 ];
 
 export const STAGE_META: Record<Ticket["status"], StageVisualMeta> = {
@@ -89,9 +89,9 @@ export const STAGE_META: Record<Ticket["status"], StageVisualMeta> = {
     pillClass:
       "bg-orange-100 text-orange-800 border-orange-300 dark:bg-orange-900/70 dark:text-orange-200 dark:border-orange-700",
   },
-  blocked_human: {
-    status: "blocked_human",
-    label: "Needs Human",
+  blocked: {
+    status: "blocked",
+    label: "Blocked",
     accent: "#f43f5e",
     swatchClass: "bg-rose-500",
     cardClass:

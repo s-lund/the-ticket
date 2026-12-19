@@ -456,9 +456,13 @@ def test_top_tier_repeated_qa_failure_blocks_for_human_and_cycle_detection_rejec
             ),
         )
         if i == 1:
-            assert qa_res["blocked_human"] is False
+            assert qa_res["blocked"] is False
             assert qa_res["ticket"]["status"] == "rework"
         else:
-            assert qa_res["blocked_human"] is True
-            assert qa_res["ticket"]["status"] == "blocked_human"
+            assert qa_res["blocked"] is True and qa_res["blocked_human"] is True
+            assert qa_res["ticket"]["status"] == "blocked"
+            blocker = qa_res["ticket"]["blocker"]
+            assert blocker["category"] == "human_input"
+            assert "Failed QA 2 times at the top tier" in blocker["reason"] and "Nonce reuse" in blocker["reason"]
+            assert blocker["resume_status"] == "rework" and blocker["blocked_by"] == "Workflow Engine"
 

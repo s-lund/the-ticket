@@ -20,7 +20,8 @@ import {
 } from "lucide-react";
 import { api, timeAgo } from "../api";
 import type { AcceptanceCriterionItem, CapabilityTier, Milestone, Ticket, TicketDetail } from "../types";
-import { LeaseBadge, StatusFlagChip, TierPill } from "./Badges";
+import { BlockerChip, BLOCKER_ICONS, LeaseBadge, StatusFlagChip, TierPill, timeUntil } from "./Badges";
+import { BlockTicketModal } from "./Modals";
 
 const STATUS_OPTIONS = [
   { value: "ready", label: "Ready" },
@@ -30,7 +31,7 @@ const STATUS_OPTIONS = [
   { value: "in_qa", label: "In QA" },
   { value: "qa_passed", label: "QA Passed" },
   { value: "done", label: "Done" },
-  { value: "blocked_human", label: "Needs Human" },
+  { value: "blocked", label: "Blocked…" },
 ];
 
 export function CardDrawer({
@@ -67,6 +68,8 @@ export function CardDrawer({
   const [branchInput, setBranchInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [blockModalOpen, setBlockModalOpen] = useState(false);
+  const [blockerNote, setBlockerNote] = useState("");
   const lastLiveVersionRef = useRef<number>(liveVersion);
 
   const load = useCallback(async () => {
@@ -86,6 +89,8 @@ export function CardDrawer({
     setSelectedPrecondition("");
     setWorkerLabelInput("");
     setBranchInput("");
+    setBlockerNote("");
+    setBlockModalOpen(false);
     load();
   }, [load]);
 
@@ -246,6 +251,22 @@ export function CardDrawer({
     }
   }
 
+  async function handleBlockerCheck(stillBlocked: boolean) {
+    if (!blockerNote.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.checkBlocker(projectSlug, ticketKey, { still_blocked: stillBlocked, note: blockerNote.trim() });
+      setBlockerNote("");
+      await load();
+      onUpdated();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function submitComment(e: React.FormEvent) {
     e.preventDefault();
     if (!commentText.trim()) return;
@@ -291,9 +312,18 @@ export function CardDrawer({
       ? Math.round((t.acceptance_criteria_checked / t.acceptance_criteria_total) * 100)
       : 0;
   const handoffEvents = (detail?.events || []).filter((e) =>
-    ["dev_submitted", "qa_passed", "qa_failed", "alignment_drift", "ticket_auto_escalated", "ticket_blocked_human"].includes(
-      e.event_type
-    )
+    [
+      "dev_submitted",
+      "qa_passed",
+      "qa_failed",
+      "alignment_drift",
+      "ticket_auto_escalated",
+      "ticket_blocked_human",
+      "ticket_blocked",
+      "ticket_blocker_updated",
+      "blocker_checked",
+      "ticket_unblocked",
+    ].includes(e.event_type)
   );
 
   return (
@@ -319,7 +349,7 @@ export function CardDrawer({
             )}
             {t?.kind === "alignment_fix" && <StatusFlagChip type="alignment_fix" label="Alignment Fix" />}
             {t && t.rework_count > 0 && <StatusFlagChip type="rework" label={`Rework #${t.rework_count}`} />}
-            {t?.status === "blocked_human" && <StatusFlagChip type="human" label="Needs Human" />}
+            {t?.blocker && <BlockerChip blocker={t.blocker} />}
           </div>
           <button
             onClick={onClose}
@@ -398,7 +428,10 @@ export function CardDrawer({
                   <select
                     disabled={busy}
                     value={t.status}
-                    onChange={(e) => updateTicket({ status: e.target.value })}
+                    onChange={(e) => {
+                      if (e.target.value === "blocked") setBlockModalOpen(true);
+                      else updateTicket({ status: e.target.value });
+                    }}
                     className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-medium"
                   >
                     {STATUS_OPTIONS.map((opt) => (
@@ -423,6 +456,99 @@ export function CardDrawer({
                   </label>
                 )}
               </div>
+
+              {/* Blocker panel: why the ticket is blocked, its check schedule and check/unblock actions */}
+              {t.blocker && (() => {
+                const blocker = t.blocker;
+                const Icon = BLOCKER_ICONS[blocker.category];
+                return (
+                  <div className="rounded-xl border border-rose-200 dark:border-rose-900/80 bg-rose-50/70 dark:bg-rose-950/30 p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <Icon className="h-4 w-4 mt-0.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-semibold uppercase tracking-wider text-rose-700 dark:text-rose-300">
+                            Blocked · {blocker.category_label}
+                          </div>
+                          <p className="mt-1 text-sm text-rose-950 dark:text-rose-50 whitespace-pre-wrap leading-relaxed">
+                            {blocker.reason}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setBlockModalOpen(true)}
+                        className="shrink-0 rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950"
+                      >
+                        Edit
+                      </button>
+                    </div>
+                    <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px]">
+                      <div>
+                        <dt className="text-slate-500">Blocked</dt>
+                        <dd className="text-slate-800 dark:text-slate-200">
+                          {blocker.blocked_at ? timeAgo(blocker.blocked_at) : "—"}
+                          {blocker.blocked_by ? ` by ${blocker.blocked_by}` : ""}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-slate-500">Returns to</dt>
+                        <dd className="text-slate-800 dark:text-slate-200">
+                          {STATUS_OPTIONS.find((o) => o.value === blocker.resume_status)?.label ||
+                            (blocker.resume_status === "draft" ? "Draft" : blocker.resume_status.replace(/_/g, " "))}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-slate-500">Next check</dt>
+                        <dd className={blocker.recheck_due ? "font-semibold text-rose-700 dark:text-rose-300" : "text-slate-800 dark:text-slate-200"}>
+                          {blocker.recheck_due ? "Due now" : timeUntil(blocker.recheck_at)}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-slate-500">Last check</dt>
+                        <dd className="text-slate-800 dark:text-slate-200">
+                          {blocker.last_checked_at
+                            ? `${timeAgo(blocker.last_checked_at)}${blocker.last_checked_by ? ` by ${blocker.last_checked_by}` : ""} (${blocker.check_count}×)`
+                            : "Not checked yet"}
+                        </dd>
+                      </div>
+                    </dl>
+                    {blocker.last_check_note && (
+                      <div className="rounded-lg bg-white/80 dark:bg-slate-950/60 border border-rose-100 dark:border-rose-900/60 px-2.5 py-1.5 text-[11px] text-slate-700 dark:text-slate-300">
+                        <span className="font-semibold text-slate-500">Last check:</span> {blocker.last_check_note}
+                      </div>
+                    )}
+                    <div className="space-y-2 pt-1">
+                      <input
+                        value={blockerNote}
+                        onChange={(e) => setBlockerNote(e.target.value)}
+                        placeholder="What did you check, or what changed?"
+                        aria-label="Blocker check note"
+                        className="w-full rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs focus:outline-none focus:ring-2 focus:ring-rose-500"
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={busy || !blockerNote.trim()}
+                          onClick={() => handleBlockerCheck(true)}
+                          className="rounded-lg border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 disabled:opacity-40 px-3 py-1.5 text-xs font-semibold text-rose-700 dark:text-rose-300"
+                        >
+                          Still blocked
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy || !blockerNote.trim()}
+                          onClick={() => handleBlockerCheck(false)}
+                          className="rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 px-3 py-1.5 text-xs font-semibold text-white"
+                        >
+                          Resolved · Unblock
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Active Work Lock Banner OR Mark as Being Worked On */}
               {t.active_lease || t.is_being_worked_on ? (
@@ -465,7 +591,7 @@ export function CardDrawer({
                   </button>
                 </div>
               ) : (
-                ["ready", "rework", "draft", "blocked_human"].includes(t.status) && (
+                ["ready", "rework", "draft"].includes(t.status) && (
                   <form
                     onSubmit={handleStartWork}
                     className="rounded-xl border border-indigo-200/80 dark:border-indigo-900/70 bg-indigo-50/40 dark:bg-indigo-950/20 p-3.5 space-y-2.5"
@@ -966,6 +1092,11 @@ export function CardDrawer({
                           {typeof ev.payload.reason === "string" && (
                             <p className="text-xs text-amber-700 dark:text-amber-300">{ev.payload.reason}</p>
                           )}
+                          {typeof ev.payload.note === "string" && (
+                            <p className="text-xs text-slate-700 dark:text-slate-300">
+                              <strong>Note:</strong> {ev.payload.note}
+                            </p>
+                          )}
                         </div>
                       ))
                     )}
@@ -1045,6 +1176,19 @@ export function CardDrawer({
           )}
         </div>
       </div>
+      {blockModalOpen && t && (
+        <div onClick={(e) => e.stopPropagation()}>
+          <BlockTicketModal
+            projectSlug={projectSlug}
+            ticket={t}
+            onClose={() => setBlockModalOpen(false)}
+            onBlocked={async () => {
+              await load();
+              onUpdated();
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

@@ -295,7 +295,7 @@ def render_worker_guide(
 
 **Hub Base URL:** `{base}`
 
-> **Mission:** Check `the-ticket` for eligible unblocked work strictly matching your `(model, effort)` capability tier, claim and lock ONE item before editing code, follow the stage playbook returned by the hub (`dev`, `qa`, or `alignment`), check off every acceptance criterion, submit required proof — or **exit cleanly** if nothing matches your tier.
+> **Mission:** Check `the-ticket` for eligible unblocked work strictly matching your `(model, effort)` capability tier, claim and lock ONE item before editing code, follow the stage playbook returned by the hub (`dev`, `qa`, or `alignment`), check off every acceptance criterion, submit required proof — or **exit cleanly** if nothing matches your tier. Along the way, recheck any blocked ticket whose blocker check is due, and block a ticket yourself when something outside your control stops it.
 
 ## Core Rules (Non-Negotiable)
 
@@ -332,13 +332,14 @@ Call `prime` with your `(model, effort)` (or `"tier_override": "T2"` if explicit
   "session_id": "worker-1"
 }}
 ```
-*(You can also call `GET {base}/api/projects/{slug}/prime?model=<model>&effort=<effort>&session_id=worker-1` or filter to one stage with `POST {base}/api/projects/{slug}/work` *(MCP: `ticket_list_work`)* passing `"stage": "dev" | "qa" | "alignment" | "planning"`.)*
+*(You can also call `GET {base}/api/projects/{slug}/prime?model=<model>&effort=<effort>&session_id=worker-1` or filter to one stage with `POST {base}/api/projects/{slug}/work` *(MCP: `ticket_list_work`)* passing `"stage": "dev" | "qa" | "alignment" | "planning" | "blocked"`.)*
 
 ### Decide What To Do Next
 1. If `"ok": false`: STOP and show the user `identity.reason` and `instructions` (unmapped `(model, effort)` pairs are automatically logged in the hub's **Model Matrix** UI for 1-click assignment).
-2. Inspect `next_action` and `queues` (priority order: **Alignment > QA > Dev (Rework before Ready) > Planning**).
-3. **If `next_action` is `null` or its stage is `planning`**, there is no eligible worker task for your tier.
-   - Note any items in `other_tiers_waiting`, `queues.qa_self_blocked`, or `in_progress`.
+2. Inspect `next_action` and `queues` (priority order: **Due blocker check > Alignment > QA > Dev (Rework before Ready) > Planning**).
+3. **If `next_action.action` is `check_blocker`**, follow Path D below first. It takes a minute, needs no lease or tier match, then prime again.
+4. **If `next_action` is `null` or its stage is `planning`**, there is no eligible worker task for your tier.
+   - Note any items in `other_tiers_waiting`, `queues.qa_self_blocked`, `blocked` (with each `blocker.reason`), or `in_progress`.
    - Report your resolved tier (`identity.tier_code`) and a short status summary to the user, then **EXIT CLEANLY** without editing any files.
    - If explicitly asked to plan, use the [planning guide]({guide_url(base, "seeding", project_slug)}) and reuse the pending plan key.
 
@@ -488,24 +489,50 @@ Call `prime` with your `(model, effort)` (or `"tier_override": "T2"` if explicit
 
 ---
 
-## Step 4 — Handling Conflicts, Early Exit & Human Blockers
+### Path D — Blocker Check (`next_action.action == "check_blocker"`, Any Tier)
+
+Blocked tickets wait for something outside the workers' control (`blocker.category`: `human_input`, `budget`, `tooling`, `access`, `external` or `other`). Each has a `blocker.recheck_at`. Once `blocker.recheck_due` is true, any worker or dispatcher should check whether the reason still applies. Dispatchers can list them with `GET {base}/api/projects/{slug}/blocked?due=true` *(MCP: `ticket_list_blocked`)*.
+
+1. Read `GET {base}/api/projects/{slug}/tickets/<ticket_key>`: `ticket.blocker.reason`, `last_check_note` and new `comments` (a human may have answered).
+2. Verify the reason. For example, query the remaining image budget or quota, retry the tool or credential, or look for the requested human decision. Do not change code or start the ticket.
+3. Record the result:
+   - **HTTP:** `POST {base}/api/projects/{slug}/tickets/<ticket_key>/blocker-check` *(MCP: `ticket_check_blocker`)*
+   ```json
+   {{
+     "model": "<your-model>",
+     "effort": "<your-effort>",
+     "session_id": "worker-1",
+     "still_blocked": true,
+     "note": "Image budget still exhausted (0 of 50 left). Resets on the 1st.",
+     "recheck_after_minutes": 240
+   }}
+   ```
+   - `still_blocked: true` schedules the next check (`recheck_after_minutes` or the project's `blocked_recheck_minutes`). Pick a sensible interval, e.g. until a known reset time.
+   - `still_blocked: false` with a note on what changed returns the ticket to `blocker.resume_status` (its earlier queue). Never unblock without verifying.
+4. Prime again and continue with the next action.
+
+---
+
+## Step 4 — Handling Conflicts, Early Exit & Blockers
 
 - **Claim returned `409 Conflict`:** Another worker claimed it first or a precondition isn't finished. Re-check `POST {base}/api/projects/{slug}/work` and pick the next eligible item, or exit cleanly.
 - **Need to stop early?** Release your lock immediately so another worker can pick it up:
   - Ticket: `POST {base}/api/projects/{slug}/tickets/<ticket_key>/stop-work` *(MCP: `ticket_stop_work`)* with `{{"model": "...", "effort": "...", "session_id": "worker-1", "reason": "paused"}}`
   - Any lease: `POST {base}/api/leases/<lease_id>/release` *(MCP: `ticket_release_lease`)* with `{{"reason": "released", "actor_type": "agent", "actor_label": "Worker"}}`
-- **Blocked on a missing product decision?** Do not guess wildly — comment and flag `blocked_human` (automatically releases your lease):
-  - **HTTP:** `POST {base}/api/projects/{slug}/comments` *(MCP: `ticket_add_comment`)*
+- **Blocked by something outside your control?** Examples: the image generation budget is exhausted, a product decision or other serious human input is needed, a tool, credential or third party is unavailable. Do not guess or work around it. Block the ticket with a clear reason. This releases your lease and moves it to the **Blocked** column. Comment first if you have more context to share.
+  - **HTTP:** `POST {base}/api/projects/{slug}/tickets/<ticket_key>/block` *(MCP: `ticket_block`)*
   ```json
   {{
-    "entity_type": "ticket",
-    "entity_ref": "<ticket_key>",
-    "body_md": "Explain the blocker and exact question for a human.",
-    "author_type": "agent",
-    "author_label": "Worker",
-    "flag_blocked_human": true
+    "model": "<your-model>",
+    "effort": "<your-effort>",
+    "session_id": "worker-1",
+    "category": "budget",
+    "reason": "Ticket needs 6 generated images but the image generation budget is exhausted until the monthly reset.",
+    "recheck_after_minutes": 240
   }}
   ```
+  - Use `human_input` with the exact question when a person must decide. Ordinary bugs and failing tests are not blockers. Unfinished preconditions already gate the ticket.
+  - Calling `block` again on a blocked ticket updates its category and reason.
 
 ---
 
@@ -524,7 +551,11 @@ Call `prime` with your `(model, effort)` (or `"tier_override": "T2"` if explicit
 | Submit Alignment | `POST {base}/api/projects/{slug}/alignment/<type>/<key>/submit` | `ticket_submit_alignment` |
 | Heartbeat lease | `POST {base}/api/leases/<lease_id>/heartbeat` | `ticket_heartbeat` |
 | Release lease / Stop | `POST {base}/api/leases/<lease_id>/release` | `ticket_release_lease` |
-| Comment / Block Human | `POST {base}/api/projects/{slug}/comments` | `ticket_add_comment` |
+| Block ticket | `POST {base}/api/projects/{slug}/tickets/<key>/block` | `ticket_block` |
+| List blocked tickets | `GET {base}/api/projects/{slug}/blocked` | `ticket_list_blocked` |
+| Record blocker check | `POST {base}/api/projects/{slug}/tickets/<key>/blocker-check` | `ticket_check_blocker` |
+| Unblock ticket | `POST {base}/api/projects/{slug}/tickets/<key>/unblock` | `ticket_unblock` |
+| Comment | `POST {base}/api/projects/{slug}/comments` | `ticket_add_comment` |
 
 ### Live Capability Tiers (`T1`–`T4`)
 

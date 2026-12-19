@@ -49,6 +49,19 @@ authentication. Limit access to trusted clients.
 approvals. **Playbooks & Connect** also provides example prompts and optional local MCP setup.
 Run `uv run ticket setup all` for the same harness snippets or `uv run ticket --help` for CLI commands.
 
+## Blocked tickets
+
+The board's **Blocked** column holds tickets that cannot progress for a reason outside the
+workers' control. Examples include an exhausted image generation budget, a needed human decision
+or a missing credential. Each blocked ticket shows a category, the reason and when it should be
+checked next. Agents block tickets with `POST /api/projects/<slug>/tickets/<key>/block`, the
+`ticket_block` MCP tool or `ticket block`. Workers and dispatchers recheck blockers whose check is
+due. `prime` recommends due checks as `check_blocker`, and `GET /api/projects/<slug>/blocked?due=true`
+or `ticket blocked --due` lists them. A resolved check returns the ticket to its earlier queue. People
+can drag a card to **Blocked** and record checks in the ticket drawer. Set the default check interval
+with the project's `blocked_recheck_minutes` (60 by default). The
+[documentation hub](backend/the_ticket/core/index.md) describes the full workflow.
+
 ## Development
 
 Run `uv run pytest -q` for backend and integration tests. For frontend development run `npm run dev`

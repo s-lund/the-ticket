@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { Lock, X } from "lucide-react";
 import { api } from "../api";
-import type { CapabilityTier, Milestone, Plan, Project, Ticket } from "../types";
+import { BLOCKER_CATEGORIES } from "../types";
+import type { BlockerCategory, CapabilityTier, Milestone, Plan, Project, Ticket } from "../types";
 
 export function ModalFrame({
   title,
@@ -570,6 +571,123 @@ export function NewTicketModal({
             className="rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 px-4 py-2 text-xs font-semibold text-white"
           >
             {saving ? "Creating..." : "Create Ticket"}
+          </button>
+        </div>
+      </form>
+    </ModalFrame>
+  );
+}
+
+/** Ask why a ticket is blocked before moving it to the Blocked column (or editing its blocker). */
+export function BlockTicketModal({
+  projectSlug,
+  ticket,
+  onClose,
+  onBlocked,
+}: {
+  projectSlug: string;
+  ticket: Ticket;
+  onClose: () => void;
+  onBlocked: () => void;
+}) {
+  const editing = ticket.status === "blocked" && ticket.blocker !== null;
+  const [category, setCategory] = useState<BlockerCategory>(ticket.blocker?.category || "human_input");
+  const [reason, setReason] = useState(ticket.blocker?.reason || "");
+  const [recheck, setRecheck] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  async function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setSaving(true);
+    try {
+      const minutes = Number.parseInt(recheck, 10);
+      await api.blockTicket(projectSlug, ticket.key, {
+        category,
+        reason: reason.trim(),
+        ...(Number.isFinite(minutes) && minutes > 0 ? { recheck_after_minutes: minutes } : {}),
+      });
+      onBlocked();
+      onClose();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <ModalFrame
+      title={editing ? `Edit blocker · ${ticket.key}` : `Block ${ticket.key}`}
+      subtitle={
+        editing
+          ? "Update why this ticket is blocked. Agents and dispatchers recheck the reason on schedule."
+          : "Blocked tickets leave the work queues until the reason is resolved. Any active lock is released."
+      }
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {error && (
+          <div className="rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 px-3 py-2 text-xs text-rose-700 dark:text-rose-300">
+            {error}
+          </div>
+        )}
+        <div className="text-sm font-semibold text-slate-800 dark:text-slate-100">{ticket.title}</div>
+        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+          Category
+          <select
+            value={category}
+            onChange={(e) => setCategory(e.target.value as BlockerCategory)}
+            className="mt-1 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-normal"
+          >
+            {BLOCKER_CATEGORIES.map((c) => (
+              <option key={c.value} value={c.value}>
+                {c.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+          Reason
+          <textarea
+            required
+            autoFocus
+            rows={3}
+            value={reason}
+            onChange={(e) => setReason(e.target.value)}
+            placeholder="e.g. The image generation budget is exhausted until the monthly reset."
+            className="mt-1 w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-normal focus:outline-none focus:ring-2 focus:ring-rose-500"
+          />
+          <span className="block mt-1 text-[11px] font-normal text-slate-500">
+            Say what prevents progress and what must change before work can resume.
+          </span>
+        </label>
+        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+          Check again after (minutes, optional)
+          <input
+            type="number"
+            min={1}
+            value={recheck}
+            onChange={(e) => setRecheck(e.target.value)}
+            placeholder="Project default"
+            className="mt-1 block w-40 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 px-3 py-2 text-sm font-normal"
+          />
+        </label>
+        <div className="flex justify-end gap-2 pt-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl px-4 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={saving || !reason.trim()}
+            className="rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 px-4 py-2 text-xs font-semibold text-white shadow-sm"
+          >
+            {saving ? "Saving..." : editing ? "Save Blocker" : "Block Ticket"}
           </button>
         </div>
       </form>

@@ -357,7 +357,7 @@ def test_human_overrides_blocked_human_recovery_and_sightings_api(tmp_path: Path
         },
     ).json()
 
-    # Claim as Dev, then flag blocked_human via comment -> lease released & status=blocked_human
+    # Claim as Dev, then flag blocked_human via comment -> lease released & status=blocked (human_input)
     dev = {"model": "claude-sonnet-5-5", "effort": "medium", "session_id": "d-block"}
     assert client.post(f"/api/projects/{slug}/tickets/{tkt['key']}/claim", json={**dev, "stage": "dev"}).status_code == 200
     blk = client.post(
@@ -372,7 +372,9 @@ def test_human_overrides_blocked_human_recovery_and_sightings_api(tmp_path: Path
     )
     assert blk.status_code == 201
     detail = client.get(f"/api/projects/{slug}/tickets/{tkt['key']}").json()["ticket"]
-    assert detail["status"] == "blocked_human"
+    assert detail["status"] == "blocked"
+    assert detail["blocker"]["category"] == "human_input"
+    assert detail["blocker"]["reason"] == "Blocked on product copy"
     assert detail["active_lease"] is None
 
     # Empty title patch must fail cleanly with 422
@@ -393,8 +395,9 @@ def test_human_overrides_blocked_human_recovery_and_sightings_api(tmp_path: Path
     detail_events = client.get(f"/api/projects/{slug}/tickets/{tkt['key']}").json()["events"]
     assert any(ev["event_type"] == "human_updated_ticket" for ev in detail_events)
 
-    # Human moves ticket back to ready -> agent claims it
+    # Human moves ticket back to ready -> blocker cleared -> agent claims it
     assert client.patch(f"/api/projects/{slug}/tickets/{tkt['key']}", json={"status": "ready"}).status_code == 200
+    assert client.get(f"/api/projects/{slug}/tickets/{tkt['key']}").json()["ticket"]["blocker"] is None
     assert client.post(f"/api/projects/{slug}/tickets/{tkt['key']}/claim", json={**dev, "stage": "dev"}).status_code == 200
 
     # Unmapped sighting -> resolve via API -> prime succeeds -> delete mapping

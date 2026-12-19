@@ -260,6 +260,21 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+# Blocker metadata lives on the ticket row while its status is 'blocked'.
+BLOCKER_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("blocked_category", "TEXT"),
+    ("blocked_reason", "TEXT"),
+    ("blocked_at", "TEXT"),
+    ("blocked_by", "TEXT"),
+    ("blocked_resume_status", "TEXT"),
+    ("blocked_recheck_at", "TEXT"),
+    ("blocked_last_checked_at", "TEXT"),
+    ("blocked_last_checked_by", "TEXT"),
+    ("blocked_last_check_note", "TEXT"),
+    ("blocked_check_count", "INTEGER NOT NULL DEFAULT 0"),
+)
+
+
 def default_db_path() -> Path:
     env_path = os.environ.get("THE_TICKET_DB")
     if env_path:
@@ -308,6 +323,7 @@ class Database:
             self._migrate_leases(conn)
             self._migrate_model_mappings(conn)
             self._migrate_acceptance_criteria(conn)
+            self._migrate_blocked_status(conn)
         finally:
             conn.close()
 
@@ -390,6 +406,49 @@ class Database:
                         ),
                     )
                     order += 1
+            conn.execute("COMMIT")
+        except Exception:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+
+    def _migrate_blocked_status(self, conn: sqlite3.Connection) -> None:
+        """Add blocker columns and convert legacy blocked_human tickets to blocked with a human_input reason."""
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(tickets)").fetchall()}
+            for name, ddl in BLOCKER_COLUMNS:
+                if name not in cols:
+                    conn.execute(f"ALTER TABLE tickets ADD COLUMN {name} {ddl}")
+            legacy = conn.execute("SELECT id, rework_count, updated_at FROM tickets WHERE status = 'blocked_human'").fetchall()
+            for row in legacy:
+                reason_row = conn.execute(
+                    """
+                    SELECT payload_json, actor_label FROM events
+                    WHERE entity_type = 'ticket' AND entity_id = ? AND event_type = 'ticket_blocked_human'
+                    ORDER BY seq DESC LIMIT 1
+                    """,
+                    (row["id"],),
+                ).fetchone()
+                reason, blocked_by = "Needs a human decision (migrated from blocked_human).", "Migration"
+                if reason_row:
+                    try:
+                        reason = str(json.loads(reason_row["payload_json"] or "{}").get("reason") or reason)
+                    except json.JSONDecodeError:
+                        pass
+                    blocked_by = reason_row["actor_label"] or blocked_by
+                conn.execute(
+                    """
+                    UPDATE tickets
+                    SET status = 'blocked', blocked_category = 'human_input', blocked_reason = ?, blocked_at = ?,
+                        blocked_by = ?, blocked_resume_status = ?, blocked_recheck_at = ?, blocked_check_count = 0
+                    WHERE id = ?
+                    """,
+                    (
+                        reason, row["updated_at"], blocked_by, "rework" if row["rework_count"] > 0 else "ready",
+                        utc_now_iso(), row["id"],
+                    ),
+                )
             conn.execute("COMMIT")
         except Exception:
             if conn.in_transaction:

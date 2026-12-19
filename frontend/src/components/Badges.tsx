@@ -1,6 +1,56 @@
-import { Bot, CheckCircle2, Clock, Flame, Lock, ShieldAlert, Sparkles, User } from "lucide-react";
+import {
+  Ban,
+  Bot,
+  CheckCircle2,
+  Clock,
+  Coins,
+  Flame,
+  Hourglass,
+  KeyRound,
+  Lock,
+  ShieldAlert,
+  Sparkles,
+  User,
+  Wrench,
+  type LucideIcon,
+} from "lucide-react";
 import { timeAgo } from "../api";
-import type { LeaseInfo } from "../types";
+import type { BlockerCategory, LeaseInfo, TicketBlocker } from "../types";
+
+export const BLOCKER_ICONS: Record<BlockerCategory, LucideIcon> = {
+  human_input: ShieldAlert,
+  budget: Coins,
+  tooling: Wrench,
+  access: KeyRound,
+  external: Hourglass,
+  other: Ban,
+};
+
+/** Compact rose chip naming why a ticket is blocked. */
+export function BlockerChip({ blocker }: { blocker: TicketBlocker }) {
+  const Icon = BLOCKER_ICONS[blocker.category] || Ban;
+  return (
+    <span
+      title={blocker.reason}
+      className="inline-flex items-center gap-1 rounded-md bg-rose-100 dark:bg-rose-950/70 text-rose-800 dark:text-rose-300 px-1.5 py-0.5 text-[10px] font-semibold"
+    >
+      <Icon className="h-3 w-3" />
+      {blocker.category_label}
+    </span>
+  );
+}
+
+/** Human-friendly relative time for a future timestamp (e.g. "in 45m"). */
+export function timeUntil(iso: string | null): string {
+  if (!iso) return "now";
+  const diff = new Date(iso).getTime() - Date.now();
+  if (diff <= 0) return "now";
+  const mins = Math.round(diff / 60000);
+  if (mins < 60) return `in ${Math.max(mins, 1)}m`;
+  const hours = Math.round(mins / 60);
+  if (hours < 48) return `in ${hours}h`;
+  return `in ${Math.round(hours / 24)}d`;
+}
 
 export function TierPill({
   code,

@@ -314,7 +314,7 @@ You have claimed and locked this **Dev** ticket strictly matching your capabilit
 3. **Stay inside scope:** Respect the Subplan contract and Plan `non_goals`. Do not perform unrelated refactors.
 4. **Fulfill & check off every acceptance criterion:** Implement and verify each acceptance criterion one by one. Only after confirming a criterion is fulfilled, check it off via `ticket_check_criterion` (MCP) or `ticket check` (CLI) with an optional brief `evidence_note` (or pass `checked_criteria` when submitting). **All acceptance criteria MUST be check-marked before the ticket can be finished.**
 5. **Write & run unit tests:** Add or update targeted unit tests covering every acceptance criterion and edge case. Run the test suite locally and verify it passes cleanly.
-6. **If blocked by missing product clarity:** Add a comment explaining the blocker and call `flag_blocked_human` instead of guessing wildly.
+6. **If blocked by something outside your control** (a missing product decision or other serious human input, an exhausted image-generation or API budget, an unavailable tool, credential or third party): do not guess or work around it. Call `ticket_block` (MCP), `ticket block` (CLI) or `POST .../tickets/{key}/block` with a `category` and a `reason` that says what must change. This releases your lease and moves the ticket to **Blocked**, where workers and dispatchers recheck it on schedule.
 7. **Submit with proof:** Call `submit_dev` with:
    - `summary`: concise explanation of what changed and why.
    - `tests_run`: exact commands executed and pass counts.
@@ -339,6 +339,7 @@ You have claimed a **QA** ticket strictly matching your capability tier. Your jo
 3. **Decide cleanly:**
    - **Pass (`outcome="pass"`):** Requires all acceptance criteria to be checked off. Provide `verification_summary`, exact `checks_run`, and optional `evidence_paths` (e.g., screenshots or logs).
    - **Fail (`outcome="fail"`):** Pass `uncheck_criteria` (criterion IDs or 1-based indices) for any criteria that are not truly fulfilled, plus a surgical `failure_reason` and deterministic `repro_steps` so the next Dev agent must re-fulfill and re-check them.
+4. **Cannot verify for reasons outside your control** (missing credentials, exhausted budget, an unavailable service or a needed human decision): block the ticket with `ticket_block` and a clear `reason` instead of passing or failing it. It returns to QA once the blocker is resolved.
 """,
     ),
     (

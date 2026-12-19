@@ -1,5 +1,6 @@
 import type {
   AcceptanceCriterionItem,
+  BlockerCategory,
   BoardData,
   CapabilityTier,
   HarnessSnippet,
@@ -140,11 +141,29 @@ export const api = {
       description_md?: string;
       acceptance_criteria?: string[];
       precondition_refs?: string[];
+      blocked_reason?: string;
+      blocked_category?: BlockerCategory;
     }
   ) =>
     req<Ticket>(
       `/api/projects/${encodeURIComponent(slug)}/tickets/${encodeURIComponent(ticketKey)}`,
       { method: "PATCH", body: JSON.stringify(body) }
+    ),
+
+  blockTicket: (
+    slug: string,
+    ticketKey: string,
+    body: { category: BlockerCategory; reason: string; recheck_after_minutes?: number }
+  ) =>
+    req<{ ticket: Ticket; updated_existing_blocker: boolean }>(
+      `/api/projects/${encodeURIComponent(slug)}/tickets/${encodeURIComponent(ticketKey)}/block`,
+      { method: "POST", body: JSON.stringify({ ...body, actor_label: "Human" }) }
+    ),
+
+  checkBlocker: (slug: string, ticketKey: string, body: { still_blocked: boolean; note: string }) =>
+    req<{ ticket: Ticket; unblocked: boolean }>(
+      `/api/projects/${encodeURIComponent(slug)}/tickets/${encodeURIComponent(ticketKey)}/blocker-check`,
+      { method: "POST", body: JSON.stringify({ ...body, actor_label: "Human" }) }
     ),
 
   addCriterion: (slug: string, ticketKey: string, text: string) =>

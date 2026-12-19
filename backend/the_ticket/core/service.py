@@ -10,10 +10,15 @@ from datetime import UTC, datetime, timedelta
 from types import EllipsisType
 from typing import Any, Literal
 
-from the_ticket.core.db import Database, normalize_repo_path, utc_now_iso
+from the_ticket.core.db import BLOCKER_COLUMNS, Database, normalize_repo_path, utc_now_iso
 from the_ticket.core.models import (
+    BLOCKABLE_STATUSES,
+    BLOCKER_CATEGORY_LABELS,
     AgentIdentityInput,
     AlignmentSubmissionInput,
+    BlockerCategory,
+    BlockerCheckInput,
+    BlockTicketInput,
     ConflictError,
     CriterionCheckInput,
     DevSubmissionInput,
@@ -62,6 +67,32 @@ def _jloads(raw: str | None, default: Any) -> Any:
 
 def _jdumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
+
+
+_CLEAR_BLOCKER_SQL = ", ".join(
+    f"{name} = {'0' if name == 'blocked_check_count' else 'NULL'}" for name, _ in BLOCKER_COLUMNS
+)
+
+
+def _is_due(timestamp: str | None, now: datetime | None = None) -> bool:
+    if not timestamp:
+        return True
+    try:
+        when = datetime.fromisoformat(timestamp)
+    except ValueError:
+        return True
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    return when <= (now or datetime.now(UTC))
+
+
+def _resume_status(ticket: sqlite3.Row) -> str:
+    """The queue a ticket returns to once its blocker clears."""
+    if ticket["status"] == TicketStatus.IN_DEV:
+        return TicketStatus.REWORK if ticket["rework_count"] > 0 else TicketStatus.READY
+    if ticket["status"] == TicketStatus.IN_QA:
+        return TicketStatus.READY_FOR_QA
+    return ticket["status"]
 
 
 def _detect_cycle(edges: dict[str, list[str]]) -> list[str] | None:
@@ -739,6 +770,182 @@ class TicketHubService:
                     )
         return blockers
 
+    # ------------------------------------------------------------------
+    # Blocked status helpers
+    # ------------------------------------------------------------------
+    def _serialize_blocker(self, row: sqlite3.Row, now: datetime | None = None) -> dict[str, Any] | None:
+        """Why a ticket is in 'blocked' and when someone should check again."""
+        if row["status"] != TicketStatus.BLOCKED:
+            return None
+        category = row["blocked_category"] or BlockerCategory.OTHER
+        recheck_at = row["blocked_recheck_at"]
+        return {
+            "category": category,
+            "category_label": BLOCKER_CATEGORY_LABELS.get(category, category),
+            "reason": row["blocked_reason"] or "",
+            "blocked_at": row["blocked_at"],
+            "blocked_by": row["blocked_by"],
+            "resume_status": row["blocked_resume_status"] or TicketStatus.READY,
+            "recheck_at": recheck_at,
+            "recheck_due": _is_due(recheck_at, now),
+            "last_checked_at": row["blocked_last_checked_at"],
+            "last_checked_by": row["blocked_last_checked_by"],
+            "last_check_note": row["blocked_last_check_note"],
+            "check_count": row["blocked_check_count"] or 0,
+        }
+
+    def _blocked_summary(self, conn: sqlite3.Connection, row: sqlite3.Row, now: datetime) -> dict[str, Any]:
+        tier = conn.execute("SELECT code FROM capability_tiers WHERE id = ?", (row["tier_id"],)).fetchone()
+        return {
+            "key": row["key"],
+            "title": row["title"],
+            "tier_code": tier["code"] if tier else None,
+            "blocker": self._serialize_blocker(row, now),
+        }
+
+    def _list_blocked(self, conn: sqlite3.Connection, project_id: str) -> list[dict[str, Any]]:
+        """Blocked tickets, due checks first, then by next check time."""
+        now = datetime.now(UTC)
+        rows = conn.execute(
+            "SELECT * FROM tickets WHERE project_id = ? AND status = ? ORDER BY blocked_recheck_at ASC, sort_order ASC",
+            (project_id, TicketStatus.BLOCKED),
+        ).fetchall()
+        items = [self._blocked_summary(conn, r, now) for r in rows]
+        items.sort(key=lambda i: not i["blocker"]["recheck_due"])
+        return items
+
+    def _recheck_at(self, project_row: sqlite3.Row, minutes: int | None) -> str:
+        interval = minutes or self._project_config(project_row).blocked_recheck_minutes
+        return (datetime.now(UTC) + timedelta(minutes=interval)).isoformat()
+
+    def _require_lease_owner(self, conn: sqlite3.Connection, ticket: sqlite3.Row, resolved: ResolvedIdentity) -> None:
+        if not ticket["active_lease_id"]:
+            return
+        lease = conn.execute("SELECT * FROM leases WHERE id = ?", (ticket["active_lease_id"],)).fetchone()
+        if lease and lease["released_at"] is None and lease["agent_session_id"] != resolved.session_id:
+            holder = lease["worker_label"] or lease["agent_session_id"]
+            raise ConflictError(
+                f"Ticket {ticket['key']} is leased by {holder} (session '{lease['agent_session_id']}'), "
+                f"not '{resolved.session_id}'.",
+                hint="Only the lease holder can block a ticket it is working on. Comment instead.",
+            )
+
+    def _apply_block(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        project_row: sqlite3.Row,
+        ticket: sqlite3.Row,
+        category: str,
+        reason: str,
+        recheck_after_minutes: int | None,
+        actor_type: str,
+        actor_label: str,
+        model_snapshot: dict[str, Any] | None = None,
+    ) -> str:
+        """Move a ticket to 'blocked' (or update an existing blocker). Returns the event type recorded."""
+        clean_reason = reason.strip()
+        if not clean_reason:
+            raise ValidationError("A blocked ticket needs a reason explaining what prevents progress.")
+        try:
+            category = BlockerCategory(category).value
+        except ValueError as exc:
+            allowed = ", ".join(c.value for c in BlockerCategory)
+            raise ValidationError(f"Unknown blocker category '{category}'. Use one of: {allowed}.") from exc
+        already_blocked = ticket["status"] == TicketStatus.BLOCKED
+        if not already_blocked and ticket["status"] not in BLOCKABLE_STATUSES:
+            raise ConflictError(
+                f"Ticket {ticket['key']} cannot be blocked from status '{ticket['status']}'.",
+                hint="Only unfinished tickets can be blocked.",
+            )
+        now = utc_now_iso()
+        recheck_at = self._recheck_at(project_row, recheck_after_minutes)
+        if already_blocked:
+            conn.execute(
+                """
+                UPDATE tickets SET blocked_category = ?, blocked_reason = ?, blocked_recheck_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (category, clean_reason, recheck_at, now, ticket["id"]),
+            )
+            event_type = "ticket_blocker_updated"
+            payload = {
+                "category": category, "reason": clean_reason, "recheck_at": recheck_at,
+                "previous_category": ticket["blocked_category"], "previous_reason": ticket["blocked_reason"],
+            }
+        else:
+            if ticket["active_lease_id"]:
+                conn.execute(
+                    "UPDATE leases SET released_at = ?, release_reason = 'blocked' WHERE id = ? AND released_at IS NULL",
+                    (now, ticket["active_lease_id"]),
+                )
+            resume = _resume_status(ticket)
+            conn.execute(
+                f"""
+                UPDATE tickets
+                SET status = ?, active_lease_id = NULL, updated_at = ?, {_CLEAR_BLOCKER_SQL},
+                    blocked_category = ?, blocked_reason = ?, blocked_at = ?, blocked_by = ?,
+                    blocked_resume_status = ?, blocked_recheck_at = ?
+                WHERE id = ?
+                """,
+                (TicketStatus.BLOCKED, now, category, clean_reason, now, actor_label, resume, recheck_at, ticket["id"]),
+            )
+            event_type = "ticket_blocked"
+            payload = {
+                "category": category, "reason": clean_reason, "previous_status": ticket["status"],
+                "resume_status": resume, "recheck_at": recheck_at, "released_lease_id": ticket["active_lease_id"],
+            }
+        self._record_event(
+            conn,
+            project_id=project_row["id"],
+            entity_type="ticket",
+            entity_id=ticket["id"],
+            event_type=event_type,
+            actor_type=actor_type,
+            actor_label=actor_label,
+            model_snapshot=model_snapshot,
+            payload=payload,
+        )
+        return event_type
+
+    def _clear_block(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        project_row: sqlite3.Row,
+        ticket: sqlite3.Row,
+        note: str,
+        actor_type: str,
+        actor_label: str,
+        target_status: str | None = None,
+        model_snapshot: dict[str, Any] | None = None,
+    ) -> str:
+        """Leave 'blocked' and return the ticket to its previous queue (or target_status)."""
+        new_status = target_status or ticket["blocked_resume_status"] or TicketStatus.READY
+        conn.execute(
+            f"UPDATE tickets SET status = ?, updated_at = ?, {_CLEAR_BLOCKER_SQL} WHERE id = ?",
+            (new_status, utc_now_iso(), ticket["id"]),
+        )
+        self._record_event(
+            conn,
+            project_id=project_row["id"],
+            entity_type="ticket",
+            entity_id=ticket["id"],
+            event_type="ticket_unblocked",
+            actor_type=actor_type,
+            actor_label=actor_label,
+            model_snapshot=model_snapshot,
+            payload={
+                "note": note.strip(),
+                "returned_to": new_status,
+                "category": ticket["blocked_category"],
+                "reason": ticket["blocked_reason"],
+                "blocked_at": ticket["blocked_at"],
+                "check_count": ticket["blocked_check_count"] or 0,
+            },
+        )
+        return new_status
+
     def _recompute_plan_progress(self, conn: sqlite3.Connection, project_row: sqlite3.Row, plan_id: str) -> None:
         plan = conn.execute("SELECT * FROM plans WHERE id = ?", (plan_id,)).fetchone()
         if not plan or plan["status"] != PlanStatus.ACTIVE:
@@ -894,6 +1101,7 @@ class TicketHubService:
             "unmet_preconditions_count": sum(1 for p in preconditions if not p["satisfied"]),
             "blockers": blockers,
             "is_blocked": len(blockers) > 0,
+            "blocker": self._serialize_blocker(row),
             "comment_count": comment_count,
             "sort_order": row["sort_order"],
             "created_at": row["created_at"],
@@ -1674,12 +1882,28 @@ class TicketHubService:
             "qa_self_blocked": [q for q in qa_queue if q.get("self_qa_blocked")],
             "dev": dev_queue,
         }
-        if stage_filter and stage_filter in ("planning", "alignment", "qa", "dev"):
+        if stage_filter and stage_filter in ("planning", "alignment", "qa", "dev", "blocked"):
             queues = {k: (v if k == stage_filter else []) for k, v in queues.items()}
 
-        # Recommend highest-leverage next action (Alignment > QA > Dev > Planning)
+        # Recommend highest-leverage next action (due blocker check > Alignment > QA > Dev > Planning).
+        # A blocker check is quick, needs no lease or tier match and may return work to the queues.
+        blocked = self._list_blocked(conn, project_row["id"])
+        due_checks = [b for b in blocked if b["blocker"]["recheck_due"]]
         next_action: dict[str, Any] | None = None
-        if queues["alignment"]:
+        if due_checks and stage_filter in (None, "", "blocked"):
+            first = due_checks[0]
+            next_action = {
+                "action": "check_blocker",
+                "stage": "blocked",
+                "entity_type": "ticket",
+                "key": first["key"],
+                "title": first["title"],
+                "reason": (
+                    f"Blocker check due ({first['blocker']['category']}): {first['blocker']['reason']} "
+                    "Verify whether it still applies, record the result, then prime again."
+                ),
+            }
+        elif queues["alignment"]:
             first = queues["alignment"][0]
             next_action = {
                 "action": "claim_alignment",
@@ -1751,6 +1975,8 @@ class TicketHubService:
             "queues": queues,
             "in_progress": in_progress,
             "other_tiers_waiting": other_tiers_counts,
+            "blocked": blocked,
+            "blocker_checks_due": len(due_checks),
             "next_action": next_action,
         }
 
@@ -2637,11 +2863,16 @@ class TicketHubService:
 
             if ticket["status"] in (TicketStatus.IN_DEV, TicketStatus.IN_QA) or ticket["active_lease_id"]:
                 raise self._active_work_conflict(conn, ticket, "start work")
+            if ticket["status"] == TicketStatus.BLOCKED:
+                raise ConflictError(
+                    f"Ticket {ticket['key']} is blocked: {ticket['blocked_reason']}",
+                    hint="Resolve the blocker first, then unblock the ticket with a note on what changed.",
+                    details={"blocker": self._serialize_blocker(ticket)},
+                )
             if ticket["status"] not in (
                 TicketStatus.READY,
                 TicketStatus.REWORK,
                 TicketStatus.DRAFT,
-                TicketStatus.BLOCKED_HUMAN,
             ):
                 raise ConflictError(
                     f"Ticket {ticket['key']} cannot be marked as being worked on from status '{ticket['status']}'."
@@ -2914,7 +3145,7 @@ class TicketHubService:
 
             now = utc_now_iso()
             escalated_to: str | None = None
-            blocked_human = False
+            blocked = False
 
             if outcome == "pass":
                 conn.execute(
@@ -2991,19 +3222,11 @@ class TicketHubService:
                             },
                         )
                     else:
-                        new_status = TicketStatus.BLOCKED_HUMAN
-                        blocked_human = True
-                        self._record_event(
-                            conn,
-                            project_id=project_row["id"],
-                            entity_type="ticket",
-                            entity_id=ticket["id"],
-                            event_type="ticket_blocked_human",
-                            actor_type="system",
-                            actor_label="Workflow Engine",
-                            payload={
-                                "reason": f"Failed QA {cfg.max_rework_before_escalate} times at top tier ({current_tier['code']}). Human review needed."
-                            },
+                        blocked = True
+                        block_reason = (
+                            f"Failed QA {cfg.max_rework_before_escalate} times at the top tier "
+                            f"({current_tier['code']}). Human review needed. Latest failure: "
+                            f"{(submission.failure_reason or '').strip()}"
                         )
 
                 conn.execute(
@@ -3015,13 +3238,25 @@ class TicketHubService:
                     """,
                     (new_status, new_tier_id, new_rework, new_tier_rework, now, ticket["id"]),
                 )
+                if blocked:
+                    self._apply_block(
+                        conn,
+                        project_row=project_row,
+                        ticket=conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket["id"],)).fetchone(),
+                        category=BlockerCategory.HUMAN_INPUT,
+                        reason=block_reason,
+                        recheck_after_minutes=None,
+                        actor_type="system",
+                        actor_label="Workflow Engine",
+                    )
 
             updated = conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket["id"],)).fetchone()
             plan_updated = conn.execute("SELECT * FROM plans WHERE id = ?", (ticket["plan_id"],)).fetchone()
             return {
                 "ticket": self._serialize_ticket(conn, updated),
                 "escalated_to": escalated_to,
-                "blocked_human": blocked_human,
+                "blocked": blocked,
+                "blocked_human": blocked,  # Deprecated alias of "blocked".
                 "plan_status": plan_updated["status"],
             }
 
@@ -3566,25 +3801,16 @@ class TicketHubService:
                 t_row = self._get_ticket_row(conn, project_row["id"], entity_ref)
                 entity_id = t_row["id"]
                 if flag_blocked_human:
-                    now_b = utc_now_iso()
-                    if t_row["active_lease_id"]:
-                        conn.execute(
-                            "UPDATE leases SET released_at = ?, release_reason = 'blocked_human' WHERE id = ?",
-                            (now_b, t_row["active_lease_id"]),
-                        )
-                    conn.execute(
-                        "UPDATE tickets SET status = ?, active_lease_id = NULL, updated_at = ? WHERE id = ?",
-                        (TicketStatus.BLOCKED_HUMAN, now_b, entity_id),
-                    )
-                    self._record_event(
+                    # Legacy shortcut: block the ticket as needing human input, using the comment as reason.
+                    self._apply_block(
                         conn,
-                        project_id=project_row["id"],
-                        entity_type="ticket",
-                        entity_id=entity_id,
-                        event_type="ticket_blocked_human",
+                        project_row=project_row,
+                        ticket=t_row,
+                        category=BlockerCategory.HUMAN_INPUT,
+                        reason=body_md,
+                        recheck_after_minutes=None,
                         actor_type=author_type,
                         actor_label=author_label,
-                        payload={"reason": body_md.strip()},
                     )
             else:
                 raise ValidationError("entity_type must be 'plan', 'subplan', or 'ticket'.")
@@ -3608,6 +3834,198 @@ class TicketHubService:
                 payload={"comment_id": cid, "preview": body_md.strip()[:140]},
             )
             return dict(conn.execute("SELECT * FROM comments WHERE id = ?", (cid,)).fetchone())
+
+    # ------------------------------------------------------------------
+    # Blocked tickets: block, periodic blocker checks, unblock
+    # ------------------------------------------------------------------
+    def _blocker_actor(
+        self,
+        conn: sqlite3.Connection,
+        ticket: sqlite3.Row,
+        identity: AgentIdentityInput | None,
+        actor_type: str,
+        actor_label: str,
+        *,
+        require_lease_owner: bool,
+    ) -> tuple[str, str, dict[str, Any] | None]:
+        if identity is None:
+            return actor_type, (actor_label or "").strip() or ("Agent" if actor_type == "agent" else "Human"), None
+        resolved = self._require_resolved_identity(conn, identity)
+        if require_lease_owner:
+            self._require_lease_owner(conn, ticket, resolved)
+        return "agent", self._actor_label(resolved), self._model_snapshot(resolved)
+
+    def block_ticket(
+        self,
+        *,
+        ticket_ref: str,
+        block: BlockTicketInput,
+        project_ref: str | None = None,
+        repo_path: str | None = None,
+        identity: AgentIdentityInput | None = None,
+        actor_type: str = "human",
+        actor_label: str = "Human",
+    ) -> dict[str, Any]:
+        """Move a ticket to 'blocked' with a category and reason, releasing any active lease.
+
+        Blocking an already blocked ticket updates its category, reason and next check time.
+        """
+        with self.db.transaction() as conn:
+            self._expire_stale_leases(conn)
+            project_row = self._resolve_project_row(conn, repo_path=repo_path, project_ref=project_ref)
+            ticket = self._get_ticket_row(conn, project_row["id"], ticket_ref)
+            eff_type, eff_label, snapshot = self._blocker_actor(
+                conn, ticket, identity, actor_type, actor_label, require_lease_owner=True
+            )
+            event_type = self._apply_block(
+                conn,
+                project_row=project_row,
+                ticket=ticket,
+                category=block.category,
+                reason=block.reason,
+                recheck_after_minutes=block.recheck_after_minutes,
+                actor_type=eff_type,
+                actor_label=eff_label,
+                model_snapshot=snapshot,
+            )
+            updated = conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket["id"],)).fetchone()
+            return {
+                "ticket": self._serialize_ticket(conn, updated),
+                "updated_existing_blocker": event_type == "ticket_blocker_updated",
+            }
+
+    def check_blocker(
+        self,
+        *,
+        ticket_ref: str,
+        check: BlockerCheckInput,
+        project_ref: str | None = None,
+        repo_path: str | None = None,
+        identity: AgentIdentityInput | None = None,
+        actor_type: str = "human",
+        actor_label: str = "Human",
+    ) -> dict[str, Any]:
+        """Record whether a blocked ticket's reason still applies. Resolved blockers return the ticket to its queue."""
+        with self.db.transaction() as conn:
+            self._expire_stale_leases(conn)
+            project_row = self._resolve_project_row(conn, repo_path=repo_path, project_ref=project_ref)
+            ticket = self._get_ticket_row(conn, project_row["id"], ticket_ref)
+            if ticket["status"] != TicketStatus.BLOCKED:
+                raise ConflictError(
+                    f"Ticket {ticket['key']} is not blocked (status: '{ticket['status']}').",
+                    hint="Refresh the board. Someone may already have unblocked it.",
+                )
+            eff_type, eff_label, snapshot = self._blocker_actor(
+                conn, ticket, identity, actor_type, actor_label, require_lease_owner=False
+            )
+            note = check.note.strip()
+            if check.still_blocked:
+                now = utc_now_iso()
+                recheck_at = self._recheck_at(project_row, check.recheck_after_minutes)
+                conn.execute(
+                    """
+                    UPDATE tickets
+                    SET blocked_last_checked_at = ?, blocked_last_checked_by = ?, blocked_last_check_note = ?,
+                        blocked_check_count = blocked_check_count + 1, blocked_recheck_at = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now, eff_label, note, recheck_at, now, ticket["id"]),
+                )
+                self._record_event(
+                    conn,
+                    project_id=project_row["id"],
+                    entity_type="ticket",
+                    entity_id=ticket["id"],
+                    event_type="blocker_checked",
+                    actor_type=eff_type,
+                    actor_label=eff_label,
+                    model_snapshot=snapshot,
+                    payload={
+                        "still_blocked": True, "note": note, "category": ticket["blocked_category"],
+                        "reason": ticket["blocked_reason"], "next_check_at": recheck_at,
+                    },
+                )
+            else:
+                self._clear_block(
+                    conn,
+                    project_row=project_row,
+                    ticket=ticket,
+                    note=note,
+                    actor_type=eff_type,
+                    actor_label=eff_label,
+                    model_snapshot=snapshot,
+                )
+            updated = conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket["id"],)).fetchone()
+            return {"ticket": self._serialize_ticket(conn, updated), "unblocked": not check.still_blocked}
+
+    def unblock_ticket(
+        self,
+        *,
+        ticket_ref: str,
+        note: str,
+        status: str | None = None,
+        project_ref: str | None = None,
+        repo_path: str | None = None,
+        identity: AgentIdentityInput | None = None,
+        actor_type: str = "human",
+        actor_label: str = "Human",
+    ) -> dict[str, Any]:
+        """Clear a blocker. Optionally choose the queue (draft, ready, rework or ready_for_qa) to return to."""
+        if not note.strip():
+            raise ValidationError("Unblocking requires a note describing what changed.")
+        allowed = (TicketStatus.DRAFT, TicketStatus.READY, TicketStatus.REWORK, TicketStatus.READY_FOR_QA)
+        if status is not None and status not in allowed:
+            raise ValidationError(
+                f"Cannot unblock into '{status}'. Use one of: {', '.join(allowed)}, or omit it to resume."
+            )
+        if status is None:
+            return self.check_blocker(
+                ticket_ref=ticket_ref,
+                check=BlockerCheckInput(still_blocked=False, note=note),
+                project_ref=project_ref,
+                repo_path=repo_path,
+                identity=identity,
+                actor_type=actor_type,
+                actor_label=actor_label,
+            )
+        with self.db.transaction() as conn:
+            project_row = self._resolve_project_row(conn, repo_path=repo_path, project_ref=project_ref)
+            ticket = self._get_ticket_row(conn, project_row["id"], ticket_ref)
+            if ticket["status"] != TicketStatus.BLOCKED:
+                raise ConflictError(f"Ticket {ticket['key']} is not blocked (status: '{ticket['status']}').")
+            if status == TicketStatus.READY_FOR_QA:
+                self._require_all_criteria_checked(conn, ticket, "return to 'ready_for_qa'")
+            eff_type, eff_label, snapshot = self._blocker_actor(
+                conn, ticket, identity, actor_type, actor_label, require_lease_owner=False
+            )
+            self._clear_block(
+                conn,
+                project_row=project_row,
+                ticket=ticket,
+                note=note,
+                actor_type=eff_type,
+                actor_label=eff_label,
+                target_status=status,
+                model_snapshot=snapshot,
+            )
+            updated = conn.execute("SELECT * FROM tickets WHERE id = ?", (ticket["id"],)).fetchone()
+            return {"ticket": self._serialize_ticket(conn, updated), "unblocked": True}
+
+    def list_blocked(
+        self, *, project_ref: str | None = None, repo_path: str | None = None, due_only: bool = False
+    ) -> dict[str, Any]:
+        """Blocked tickets with reasons and check schedule, for workers and dispatchers that recheck blockers."""
+        with self.db.transaction() as conn:
+            project_row = self._resolve_project_row(conn, repo_path=repo_path, project_ref=project_ref)
+            items = self._list_blocked(conn, project_row["id"])
+            due = [i for i in items if i["blocker"]["recheck_due"]]
+            return {
+                "project": {"id": project_row["id"], "slug": project_row["slug"], "name": project_row["name"]},
+                "blocked": due if due_only else items,
+                "total": len(items),
+                "due_for_check": len(due),
+                "blocked_recheck_minutes": self._project_config(project_row).blocked_recheck_minutes,
+            }
 
     # ------------------------------------------------------------------
     # Acceptance Criteria Checkmarks & Ticket Preconditions
@@ -3874,6 +4292,9 @@ class TicketHubService:
         precondition_refs: list[str] | None = None,
         milestone_ref: str | None | EllipsisType = ...,
         actor_label: str = "Human",
+        blocked_reason: str | None = None,
+        blocked_category: str | None = None,
+        recheck_after_minutes: int | None = None,
     ) -> dict[str, Any]:
         with self.db.transaction() as conn:
             self._expire_stale_leases(conn)
@@ -3881,6 +4302,12 @@ class TicketHubService:
             ticket = self._get_ticket_row(conn, project_row["id"], ticket_ref)
             now = utc_now_iso()
             changes: dict[str, Any] = {}
+            blocking = status == TicketStatus.BLOCKED or (status is None and ticket["status"] == TicketStatus.BLOCKED)
+            if (blocked_reason is not None or blocked_category is not None) and not blocking:
+                raise ValidationError(
+                    "blocked_reason and blocked_category only apply to blocked tickets.",
+                    hint="Send \"status\": \"blocked\" together with blocked_reason.",
+                )
 
             # Omission preserves membership. Explicit null sends the ticket back to the backlog.
             new_milestone_id = ticket["milestone_id"]
@@ -3981,7 +4408,7 @@ class TicketHubService:
                         TicketStatus.DRAFT,
                         TicketStatus.READY,
                         TicketStatus.REWORK,
-                        TicketStatus.BLOCKED_HUMAN,
+                        TicketStatus.BLOCKED,
                     ):
                         blockers = self._ticket_blockers(conn, ticket)
                         if blockers:
@@ -3993,6 +4420,11 @@ class TicketHubService:
                             )
                     if new_status in (TicketStatus.READY_FOR_QA, TicketStatus.QA_PASSED, TicketStatus.DONE):
                         self._require_all_criteria_checked(conn, ticket, f"move to '{new_status}'")
+                    if new_status == TicketStatus.BLOCKED and not (blocked_reason or "").strip():
+                        raise ValidationError(
+                            f"Moving {ticket['key']} to 'blocked' requires blocked_reason.",
+                            hint="Explain what prevents progress, e.g. the image generation budget is exhausted.",
+                        )
                     changes["status"] = {"from": ticket["status"], "to": new_status}
                     if ticket["active_lease_id"]:
                         conn.execute(
@@ -4044,6 +4476,29 @@ class TicketHubService:
                     new_lease_id = created_lease["id"]
                 else:
                     new_lease_id = None
+
+            # Entering, editing or leaving 'blocked' keeps the blocker metadata and audit events consistent.
+            if blocking and ("status" in changes or blocked_reason is not None or blocked_category is not None):
+                self._apply_block(
+                    conn,
+                    project_row=project_row,
+                    ticket=ticket,
+                    category=blocked_category or ticket["blocked_category"] or BlockerCategory.OTHER,
+                    reason=blocked_reason if blocked_reason is not None else (ticket["blocked_reason"] or ""),
+                    recheck_after_minutes=recheck_after_minutes,
+                    actor_type="human",
+                    actor_label=actor_label,
+                )
+            elif ticket["status"] == TicketStatus.BLOCKED and "status" in changes:
+                self._clear_block(
+                    conn,
+                    project_row=project_row,
+                    ticket=ticket,
+                    note=f"Moved to '{new_status}' by {actor_label}.",
+                    actor_type="human",
+                    actor_label=actor_label,
+                    target_status=new_status,
+                )
 
             conn.execute(
                 """
